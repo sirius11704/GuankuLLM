@@ -1,0 +1,69 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+*.egg-info/
+.eggs/
+dist-packages/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# --- Node / 前端构建产物 ---
+node_modules/
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- PyInstaller / 本地打包中间产物 ---
+build/
+dist/
+*.spec
+
+# --- 环境变量与密钥（切勿提交）---
+.env
+.env.*
+
+# --- 本地数据与上传目录（运行时生成）---
+*.db
+*.sqlite
+*.sqlite3
+uploads/
+
+# --- 历史增量包、全量包、临时解压目录 ---
+*.zip
+deploy_package/
+temp_update_*/
+guanku_update_*/
+# SCP/误操作产生的目录（仅 root@ 前缀即可匹配，勿提交到远程）
+root@*
+
+# --- 过期/重复的部署说明文本（以 README.md 为准）---
+DEPLOY_INSTRUCTIONS*.txt
+README_DEPLOY.txt
+
+# --- 杂项 ---
+source_code_for_copyright.txt
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+~$*
+
+# --- 可选：若不希望把截图纳入版本库，取消下一行注释 ---
+# screenshots/

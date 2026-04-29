@@ -1,0 +1,13 @@
+[Unit]
+Description=Gunicorn instance to serve GuankuLLM Backend
+After=network.target
+
+[Service]
+User=root
+Group=root
+WorkingDirectory=/var/www/GuankuLLM/backend
+Environment="PATH=/var/www/GuankuLLM/backend/.venv/bin"
+ExecStart=/var/www/GuankuLLM/backend/.venv/bin/gunicorn -k uvicorn.workers.UvicornWorker -c gunicorn_conf.py app.main:app
+
+[Install]
+WantedBy=multi-user.target
