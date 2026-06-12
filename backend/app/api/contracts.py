@@ -7,6 +7,7 @@ from app.models.project import Project, ParticipatingUnit, Task
 from app.models.knowledge import KnowledgeItem
 from app.services.project_service import call_llm_json
 from app.services.document_parser import extract_text_from_file
+from app.services.generated_file_service import GeneratedFileService
 from app.api import deps
 from app.models.user import User
 import shutil
@@ -103,7 +104,17 @@ def upload_contract(
                 current_user=current_user,
                 session=session,
                 usage_description="合同上传解析",
+                lobster_agent="cost_analyst",
             ) or {}
+            try:
+                GeneratedFileService.auto_save(
+                    user_id=current_user.id if current_user else 1,
+                    title=f"合同解析-{file.filename}",
+                    content_text=json.dumps(analysis, ensure_ascii=False),
+                    source_module="contract",
+                )
+            except Exception:
+                pass
         except Exception as e:
             print(f"LLM analysis failed: {e}")
             analysis = {}
@@ -386,7 +397,17 @@ def match_schedule_nodes(
             current_user=current_user,
             session=session,
             usage_description="合同付款节点匹配",
+            lobster_agent="cost_analyst",
         )
+        try:
+            GeneratedFileService.auto_save(
+                user_id=current_user.id if current_user else 1,
+                title=f"付款节点匹配-{node_name}",
+                content_text=json.dumps(matches, ensure_ascii=False) if matches else "",
+                source_module="contract",
+            )
+        except Exception:
+            pass
         if not matches:
             return []
         return matches
