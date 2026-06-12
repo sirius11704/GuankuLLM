@@ -16,6 +16,7 @@ from app.models.risk import RiskRecord
 from app.models.knowledge import KnowledgeItem
 from app.models.editor import EditorDocument
 from app.models.user import User
+from app.services.generated_file_service import GeneratedFileService
 
 def call_llm_text(
     prompt: str,
@@ -24,6 +25,7 @@ def call_llm_text(
     current_user: Optional[User] = None,
     session: Optional[Session] = None,
     usage_description: str = "编辑器 AI 文本调用",
+    lobster_agent: Optional[str] = None,
 ) -> str:
     """Helper to get Text response from LLM"""
     try:
@@ -34,12 +36,23 @@ def call_llm_text(
             current_user=current_user,
             session=session,
             usage_description=usage_description,
+            lobster_agent=lobster_agent,
         )
         if "```markdown" in content:
             content = content.split("```markdown")[1].split("```")[0]
         elif "```" in content:
             content = content.replace("```", "")
-        return content.strip()
+        content = content.strip()
+        try:
+            GeneratedFileService.auto_save(
+                user_id=current_user.id if current_user else 1,
+                title=usage_description,
+                content_text=content,
+                source_module="editor",
+            )
+        except Exception:
+            pass
+        return content
     except Exception as e:
         print(f"LLM Error: {e}")
         return "AI 服务暂时不可用，请稍后再试。"
@@ -82,6 +95,7 @@ def polish_letter_content(
         current_user=current_user,
         session=session,
         usage_description="公文内容润色",
+        lobster_agent="document_writer",
     )
 
 def generate_letter_suggestions(
@@ -156,6 +170,7 @@ def generate_letter_suggestions(
         current_user=current_user,
         session=session,
         usage_description="公文写作建议生成",
+        lobster_agent="document_writer",
     )
 
 # --- Project Management Plan Services ---
@@ -288,8 +303,8 @@ def generate_plan_section(
         system_prompt,
         current_user=current_user,
         session=session,
-        usage_description=f"项目管理规划章节生成-{section_title}",
-    )
+        usage_description=f"项目管理规划章节生成-{section_title}"
+            , lobster_agent="report_engine")
 
 def get_monthly_structure(project: Project, month: str) -> List[Dict[str, Any]]:
     """
@@ -552,9 +567,10 @@ def generate_monthly_section(
         current_user=current_user,
         session=session,
         usage_description=f"项目月报章节生成-{section_title}",
+        lobster_agent="report_engine",
     )
     
-    return call_llm_text(prompt, system_prompt)
+    return call_llm_text(prompt, system_prompt, lobster_agent="report_engine")
 
 # --- Summary Report Services ---
 
@@ -662,8 +678,8 @@ def generate_summary_section(
         system_prompt,
         current_user=current_user,
         session=session,
-        usage_description=f"项目总结章节生成-{section_title}",
-    )
+        usage_description=f"项目总结章节生成-{section_title}"
+            , lobster_agent="report_engine")
 
 def export_feasibility_word(report_title: str, sections: List[Dict[str, Any]]) -> BytesIO:
     doc = Document()
@@ -807,8 +823,8 @@ def generate_meeting_minutes(
         system_prompt,
         current_user=current_user,
         session=session,
-        usage_description="会议纪要生成",
-    )
+        usage_description="会议纪要生成"
+            , lobster_agent="document_writer")
 
 # --- Feasibility Report Services ---
 
@@ -987,7 +1003,7 @@ def generate_feasibility_section(
         system_prompt,
         current_user=current_user,
         session=session,
-        usage_description=f"可研报告章节生成-{section_title}",
-    )
+        usage_description=f"可研报告章节生成-{section_title}"
+            , lobster_agent="report_engine")
     
-    return call_llm_text(prompt, system_prompt)
+    return call_llm_text(prompt, system_prompt, lobster_agent="report_engine")
