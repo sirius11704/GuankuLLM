@@ -3,6 +3,7 @@ from typing import List, Dict, Any, Generator, Iterator
 from sqlmodel import Session
 from app.services.project_service import call_llm_text, call_llm_json
 from app.services.knowledge_service import search_knowledge_with_priority, format_knowledge_context
+from app.services.generated_file_service import GeneratedFileService
 from app.models.user import User
 
 def chat_general_consulting(
@@ -72,8 +73,20 @@ def chat_general_consulting(
         current_user=current_user,
         session=session,
         usage_description="通用咨询对话",
+        lobster_agent="general_consulting",
     )
     
+    # Auto-save the response
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"通用咨询-{query[:50]}",
+            content_text=response,
+            source_module="chat",
+        )
+    except Exception:
+        pass
+
     # Simulate streaming
     yield response
 
