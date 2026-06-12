@@ -104,7 +104,6 @@ def get_file_detail(
             "content_text": gf.content_text,
             "source_module": gf.source_module,
             "source_id": gf.source_id,
-            "generated_path": gf.generated_path,
             "generated_format": gf.generated_format,
             "created_at": gf.created_at.isoformat() if gf.created_at else None,
         },
@@ -146,7 +145,9 @@ def generate_formatted_file(
             },
         }
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        msg = str(e)
+        status = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=status, detail=msg)
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -310,6 +311,6 @@ def admin_suggest_format(
             file_type=req.file_type,
             scenario_description=req.scenario_description,
         )
-        return {"success": True, "data": result}
+        return {"success": True, "data": {"_note": "Hermes 格式建议（原始输出，请审阅后保存）", "format_config": result}}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
