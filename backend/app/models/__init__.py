@@ -24,3 +24,15 @@ from .training import (
 )
 from .video_risk import VideoRiskAnalysis, VideoRiskFrame
 from .token_usage import TokenTransaction, TokenTransactionType
+from .generated_file import (
+    GeneratedFile,
+    GeneratedFileCreate,
+    GeneratedFileRead,
+    GeneratedFileUpdate,
+    FormatTemplate,
+    FormatTemplateCreate,
+    FormatTemplateRead,
+    FormatTemplateUpdate,
+    FormatSuggestRequest,
+    GenerateFileRequest,
+)
