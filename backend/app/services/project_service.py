@@ -17,9 +17,11 @@ from app.database import engine
 from app.models.system import SystemConfig
 from app.services.token_usage_service import try_record_token_usage
 from app.services.api_key_service import get_api_key
+from app.services import lobster_client
+from app.services.generated_file_service import GeneratedFileService
 
 
-DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-flash"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-pro"
 
 
 def _str_to_bool(value: Optional[str], default: bool = True) -> bool:
@@ -178,7 +180,23 @@ def call_llm_json(
     current_user: Optional[User] = None,
     session: Optional[Session] = None,
     usage_description: str = "AI JSON 调用",
+    lobster_agent: Optional[str] = None,
 ) -> Any:
+    # Hermes/Lobster 路由：如果指定了 agent，尝试用 Hermes 生成 JSON
+    if lobster_agent and lobster_client.HERMES_ENABLED:
+        try:
+            print(f"Routing to Hermes agent (JSON): {lobster_agent}")
+            result = lobster_client.call_hermes_json(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                agent_name=lobster_agent,
+                timeout=timeout,
+            )
+            print(f"Hermes JSON response received")
+            return result
+        except Exception as e:
+            print(f"Hermes unavailable for JSON ({e}), falling back to direct LLM...")
+
     print("Calling LLM (JSON)...")
     try:
         with Session(engine) as cfg_session:
@@ -299,7 +317,23 @@ def call_llm_text(
     current_user: Optional[User] = None,
     session: Optional[Session] = None,
     usage_description: str = "AI 文本调用",
+    lobster_agent: Optional[str] = None,
 ) -> str:
+    # Hermes/Lobster 路由：如果指定了 agent，尝试用 Hermes
+    if lobster_agent and lobster_client.HERMES_ENABLED:
+        try:
+            print(f"Routing to Hermes agent: {lobster_agent}")
+            result = lobster_client.call_hermes_agent(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                agent_name=lobster_agent,
+                timeout=timeout,
+            )
+            print(f"Hermes response received ({len(result)} chars)")
+            return result
+        except Exception as e:
+            print(f"Hermes unavailable ({e}), falling back to direct LLM...")
+
     print("Calling LLM (Text)...")
     try:
         with Session(engine) as cfg_session:
@@ -337,6 +371,15 @@ def call_llm_text(
             content = response.choices[0].message['content']
 
         print("LLM Response received.")
+        try:
+            GeneratedFileService.auto_save(
+                user_id=current_user.id if current_user else 1,
+                title=usage_description,
+                content_text=content,
+                source_module="project",
+            )
+        except Exception:
+            pass
         return content
     except Exception as e:
         print(f"LLM Error: {e}")
@@ -362,7 +405,17 @@ def call_llm_text(
                     with_temperature=True,
                 ))
                 try_record_token_usage(session, current_user, response, usage_description)
-                return response.choices[0].message.content
+                content = response.choices[0].message.content
+                try:
+                    GeneratedFileService.auto_save(
+                        user_id=current_user.id if current_user else 1,
+                        title=usage_description,
+                        content_text=content,
+                        source_module="project",
+                    )
+                except Exception:
+                    pass
+                return content
 
             response = fallback_client.ChatCompletion.create(
                 model=fallback_model,
@@ -375,7 +428,17 @@ def call_llm_text(
                 request_timeout=timeout,
             )
             try_record_token_usage(session, current_user, response, usage_description)
-            return response.choices[0].message["content"]
+            content = response.choices[0].message["content"]
+            try:
+                GeneratedFileService.auto_save(
+                    user_id=current_user.id if current_user else 1,
+                    title=usage_description,
+                    content_text=content,
+                    source_module="project",
+                )
+            except Exception:
+                pass
+            return content
         except Exception as retry_err:
             print(f"Fallback LLM Error: {retry_err}")
             return f"Error calling LLM: {str(retry_err)}"
@@ -407,19 +470,35 @@ def generate_wbs_llm(project_name: str, industry_type: str, start_date: datetime
 
     请生成该项目的详细WBS工作任务分解。
     要求：
-    1. 返回JSON数组，每个对象包含 name, start_offset_days, duration_days 字段。
-    2. start_offset_days 表示相对项目开始日期的偏移天数。
-    3. duration_days 表示该任务持续时间。
-    4. 任务要符合工程咨询项目常见流程。
-    5. 不要输出任何JSON以外的内容。
+    1. 返回JSON数组，每个对象包含以下字段：
+       - temp_id: 临时唯一标识，如 T1, T2, T3 ...
+       - name: 任务名称
+       - start_offset_days: 相对项目开始日期的偏移天数（整数）
+       - duration_days: 该任务持续天数（整数，至少1天）
+       - temp_predecessors: 前置任务的临时ID数组，如 ["T1", "T2"]，无前置则为 []
+    2. 任务要符合工程咨询项目常见流程，按时间先后顺序排列。
+    3. 后续任务的 start_offset_days 应大于其前置任务的 start_offset_days。
+    4. 不要输出任何JSON以外的内容。
     """
 
-    data = call_llm_json(prompt, system_prompt)
+    data = call_llm_json(prompt, system_prompt, lobster_agent="project_planner")
     tasks = []
     if isinstance(data, list):
-        for item in data:
-            if isinstance(item, dict) and item.get("name"):
-                tasks.append(item)
+        for index, item in enumerate(data):
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            start_offset = int(item.get("start_offset_days", index * 3) or 0)
+            duration = max(int(item.get("duration_days", 3) or 3), 1)
+            task_start = start_date + timedelta(days=start_offset)
+            task_end = task_start + timedelta(days=duration)
+            tasks.append({
+                "temp_id": item.get("temp_id") or f"T{index + 1}",
+                "name": item.get("name"),
+                "start_time": task_start,
+                "end_time": task_end,
+                "status": "Pending",
+                "temp_predecessors": item.get("temp_predecessors") or [],
+            })
     return tasks
 
 
@@ -439,7 +518,7 @@ def generate_wbs_from_content(project_name: str, file_content: str, start_date: 
     - duration_days: 持续天数
     - temp_predecessors: 前置任务临时ID数组
     """
-    data = call_llm_json(prompt, system_prompt, timeout=240.0)
+    data = call_llm_json(prompt, system_prompt, timeout=240.0, lobster_agent="project_planner")
     if not isinstance(data, list):
         return []
 
@@ -476,7 +555,7 @@ def generate_personnel_plan(project_name: str, industry_type: str, tasks_summary
     - responsibilities: 主要职责
     - count: 建议人数
     """
-    data = call_llm_json(prompt, system_prompt)
+    data = call_llm_json(prompt, system_prompt, lobster_agent="resource_advisor")
     if not isinstance(data, list):
         return [
             {"role": "项目经理", "responsibilities": "统筹项目推进与沟通协调", "count": 1},
@@ -510,7 +589,7 @@ def generate_workflow_diagram(project_name: str, industry_type: str, overview: s
       "description": "流程说明"
     }}
     """
-    data = call_llm_json(prompt, system_prompt)
+    data = call_llm_json(prompt, system_prompt, lobster_agent="visual_designer")
     if isinstance(data, dict) and data.get("mermaid_code"):
         return {
             "mermaid_code": data.get("mermaid_code", ""),
@@ -530,7 +609,7 @@ def generate_work_log_content(project_name: str, content: str) -> str:
 
     请生成一段更完整、专业的日志内容，保留原意，突出工作成果、问题和下一步计划。
     """
-    return call_llm_text(prompt, system_prompt)
+    return call_llm_text(prompt, system_prompt, lobster_agent="log_manager")
 
 
 def analyze_work_log(
@@ -564,7 +643,7 @@ def analyze_work_log(
       "suggestions": "改进建议"
     }}
     """
-    return call_llm_json(prompt, system_prompt) or {
+    return call_llm_json(prompt, system_prompt, lobster_agent="log_manager") or {
         "score": 80,
         "suggested_hours": 8.0,
         "feedback": "日志内容已记录，但AI分析暂时返回默认结果。",
@@ -602,7 +681,7 @@ def suggest_tasks_from_description(project_name: str, description: str) -> List[
     - duration_days: 工期天数
     - depends_on: 依赖的上一个任务名称，没有则为空字符串
     """
-    data = call_llm_json(prompt, system_prompt)
+    data = call_llm_json(prompt, system_prompt, lobster_agent="project_planner")
     tasks = []
     if isinstance(data, list):
         for item in data:
@@ -624,7 +703,7 @@ def optimize_schedule_with_llm(tasks: List[Dict[str, Any]], project_name: str) -
     - depends_on
     - optimization_reason
     """
-    data = call_llm_json(prompt, system_prompt)
+    data = call_llm_json(prompt, system_prompt, lobster_agent="project_planner")
     optimized = []
     if isinstance(data, list):
         for item in data:
@@ -646,7 +725,7 @@ def suggest_resources_with_llm(project_name: str, tasks: List[Dict[str, Any]]) -
     - count
     - reason
     """
-    return call_llm_json(prompt, system_prompt) or []
+    return call_llm_json(prompt, system_prompt, lobster_agent="resource_advisor") or []
 
 
 def estimate_project_risk(project_name: str, industry_type: str, overview: str) -> int:
@@ -659,7 +738,7 @@ def estimate_project_risk(project_name: str, industry_type: str, overview: str) 
     请综合工期、复杂度、不确定性等因素给出风险分值，只返回一个整数。
     """
     try:
-        response = call_llm_text(prompt, system_prompt, timeout=10.0)
+        response = call_llm_text(prompt, system_prompt, timeout=10.0, lobster_agent="project_planner")
         digits = ''.join(ch for ch in response if ch.isdigit())
         score = int(digits) if digits else 50
         return max(0, min(100, score))
@@ -675,7 +754,7 @@ def generate_task_summary(task_name: str, progress_notes: str) -> str:
 
     请输出100字以内的任务总结。
     """
-    result = call_llm_text(prompt, system_prompt)
+    result = call_llm_text(prompt, system_prompt, lobster_agent="log_manager")
     return result.strip()
 
 
@@ -691,13 +770,13 @@ def generate_mermaid_from_tasks(tasks: List[Dict[str, Any]]) -> Dict[str, str]:
       "description": "图表说明"
     }}
     """
-    return call_llm_json(prompt, system_prompt) or {"mermaid_code": "", "description": "生成失败"}
+    return call_llm_json(prompt, system_prompt, lobster_agent="visual_designer") or {"mermaid_code": "", "description": "生成失败"}
 
 
 def rewrite_project_overview(overview: str) -> str:
     system_prompt = "你是专业的项目文案优化助手。请在保持原意的前提下，提升专业性与可读性。"
     prompt = f"请润色以下项目概况：\n{overview}"
-    return call_llm_text(prompt, system_prompt)
+    return call_llm_text(prompt, system_prompt, lobster_agent="document_writer")
 
 
 def evaluate_worklog_quality(content: str) -> Dict[str, Any]:
@@ -714,7 +793,7 @@ def evaluate_worklog_quality(content: str) -> Dict[str, Any]:
       "suggestions": "改进建议"
     }}
     """
-    return call_llm_json(prompt, system_prompt) or {"score": 0, "suggested_hours": 8.0, "feedback": "分析失败", "suggestions": ""}
+    return call_llm_json(prompt, system_prompt, lobster_agent="log_manager") or {"score": 0, "suggested_hours": 8.0, "feedback": "分析失败", "suggestions": ""}
 
 
 def recommend_engineers_for_task(task_name: str, task_description: str, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -725,4 +804,4 @@ def recommend_engineers_for_task(task_name: str, task_description: str, candidat
     候选人列表：
     {json.dumps(candidates, ensure_ascii=False)}
     """
-    return call_llm_json(prompt, system_prompt) or []
+    return call_llm_json(prompt, system_prompt, lobster_agent="resource_advisor") or []
