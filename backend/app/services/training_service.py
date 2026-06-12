@@ -17,6 +17,7 @@ from app.models.knowledge import KnowledgeItem
 from app.models.user import User, UserRole
 from app.services.project_service import call_llm_json, call_llm_text
 from app.services.document_parser import extract_text_from_file
+from app.services.generated_file_service import GeneratedFileService
 
 def initialize_default_point_rules(session: Session):
     count = session.exec(select(PointRule)).first()
@@ -119,7 +120,16 @@ def generate_questions_for_material(session: Session, material: TrainingMaterial
     """
     
     system_prompt = "你是一个专业的培训出题专家。严格返回JSON格式。"
-    res = call_llm_json(prompt, system_prompt, current_user=current_user, session=session)
+    res = call_llm_json(prompt, system_prompt, current_user=current_user, session=session, lobster_agent="knowledge_consultant")
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"培训试题-{material.title}",
+            content_text=json.dumps(res, ensure_ascii=False) if res else "",
+            source_module="training",
+        )
+    except Exception:
+        pass
     
     if res and "questions" in res:
         for q in res["questions"]:
@@ -433,6 +443,7 @@ def get_user_exam_dashboard(session: Session, user_id: int) -> List[Dict[str, An
     enrollments = session.exec(select(ExamEnrollment).where(ExamEnrollment.user_id == user_id)).all()
     enrolled_exam_ids = {item.exam_id for item in enrollments}
     mock_records = session.exec(select(MockExamRecord).where(MockExamRecord.user_id == user_id)).all()
+    today = date.today()
 
     lesson_materials = session.exec(
         select(TrainingMaterial)
@@ -464,23 +475,42 @@ def get_user_exam_dashboard(session: Session, user_id: int) -> List[Dict[str, An
             existing["best_score"] = record.score
             existing["passed"] = existing["passed"] or record.passed
 
+    def _static_url(file_path: Optional[str]) -> Optional[str]:
+        if not file_path:
+            return None
+        normalized = file_path.replace("\\", "/")
+        if normalized.startswith("uploads/"):
+            return f"/static/{normalized[len('uploads/'):]}"
+        return normalized
+
     result = []
     for exam in exams:
         materials = materials_by_exam.get(exam.id or 0, [])
         lesson_items = []
         for material in materials:
             progress = progress_by_material.get(material.id)
+            assignment = assignment_by_material.get(material.id)
             lesson_items.append(
                 {
-                    "assignment_id": assignment_by_material.get(material.id).id if assignment_by_material.get(material.id) else None,
+                    "assignment_id": assignment.id if assignment else None,
                     "material_id": material.id,
                     "title": material.title,
                     "content_type": material.content_type,
+                    "file_name": material.file_name,
+                    "file_url": _static_url(material.file_path),
+                    "duration_minutes": material.duration_minutes,
                     "lesson_count": material.lesson_count,
                     "progress_percent": progress.progress_percent if progress else 0,
                     "completed_lessons": progress.completed_lessons if progress else 0,
+                    "status": assignment.status if assignment else None,
                 }
             )
+        # Compute registration_open from date range
+        registration_open = False
+        if exam.registration_start and exam.registration_end:
+            registration_open = exam.registration_start <= today <= exam.registration_end
+        elif not exam.registration_start and not exam.registration_end:
+            registration_open = True
         result.append(
             {
                 "exam_id": exam.id,
@@ -491,6 +521,7 @@ def get_user_exam_dashboard(session: Session, user_id: int) -> List[Dict[str, An
                 "exam_date": exam.exam_date,
                 "passing_score": exam.passing_score,
                 "enrolled": exam.id in enrolled_exam_ids,
+                "registration_open": registration_open,
                 "materials": lesson_items,
                 "mock_exam": mock_summary.get(exam.id, {"best_score": 0, "passed": False}),
             }
