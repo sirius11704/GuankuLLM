@@ -8,7 +8,7 @@ import time
 from app.core.config import settings
 from app.core.request_context import set_request_user_id
 from app.database import create_db_and_tables
-from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, editor, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage
+from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, editor, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents
 from app.models.system import AccessLog
 from jose import jwt, JWTError
 from app.core import security
@@ -105,6 +105,7 @@ app.add_middleware(
 )
 
 os.makedirs(settings.UPLOADS_DIR, exist_ok=True)
+os.makedirs(settings.RAG_STORAGE_PATH, exist_ok=True)
 app.mount("/static", StaticFiles(directory=settings.UPLOADS_DIR), name="static")
 
 @app.on_event("startup")
@@ -214,3 +215,5 @@ app.include_router(chat.router, prefix=f"{settings.API_V1_STR}/chat", tags=["cha
 app.include_router(training.router, prefix=f"{settings.API_V1_STR}/training", tags=["training"])
 app.include_router(video_risk.router, prefix=f"{settings.API_V1_STR}/video-risk", tags=["video-risk"])
 app.include_router(token_usage.router, prefix=f"{settings.API_V1_STR}/token-usage", tags=["token-usage"])
+app.include_router(lobster.router, prefix=f"{settings.API_V1_STR}", tags=["lobster"])
+app.include_router(agents.router, prefix=f"{settings.API_V1_STR}", tags=["agents"])

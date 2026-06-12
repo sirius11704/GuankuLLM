@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # Use absolute path for database to ensure consistency regardless of CWD
     DATABASE_URL: str = f"sqlite:///{DB_PATH}"
     UPLOADS_DIR: str = UPLOADS_DIR
+    RAG_STORAGE_PATH: str = os.path.join(ROOT_DIR, "rag_storage")
     DEEPSEEK_API_KEY: str = ""
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
     DASHSCOPE_API_KEY: str = ""
