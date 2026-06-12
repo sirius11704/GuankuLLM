@@ -20,6 +20,7 @@ from app.services import editor_service
 from app.models.contract import Contract
 from app.models.system import SystemConfig
 from difflib import SequenceMatcher
+from app.services.generated_file_service import GeneratedFileService
 
 # --- Tool Definitions (Functions) ---
 
@@ -256,6 +257,7 @@ def create_letter_draft(project_name: str, description: str, target_audience: st
         current_user=current_user,
         session=session,
         usage_description="AI 助手生成公函代拟稿",
+        lobster_agent="document_writer",
     )
     
     new_doc = EditorDocument(
@@ -273,6 +275,16 @@ def create_letter_draft(project_name: str, description: str, target_audience: st
     session.commit()
     session.refresh(new_doc)
     
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"公函代拟稿-{project.name}",
+            content_text=content,
+            source_module="agent",
+        )
+    except Exception:
+        pass
+
     return f"成功为项目【{project.name}】生成代拟稿（可编辑草稿）！\n- 文档标题：{new_doc.title}\n- 文档 ID：{new_doc.id}\n- 查看位置：文件编辑 -> 往来公函 -> 代拟稿\n\n生成内容预览：\n{content[:200]}..."
 
 def create_letter_opinion(project_name: str, description: str, session: Session, current_user: User) -> str:
@@ -306,6 +318,7 @@ def create_letter_opinion(project_name: str, description: str, session: Session,
         current_user=current_user,
         session=session,
         usage_description="AI 助手生成管理意见",
+        lobster_agent="document_writer",
     )
 
     new_doc = EditorDocument(
@@ -323,6 +336,17 @@ def create_letter_opinion(project_name: str, description: str, session: Session,
     session.add(new_doc)
     session.commit()
     session.refresh(new_doc)
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"管理意见-{project.name}",
+            content_text=content,
+            source_module="agent",
+        )
+    except Exception:
+        pass
+
     return f"已为项目【{project.name}】生成《管理意见》（可编辑草稿）。\n- 文档标题：{new_doc.title}\n- 文档 ID：{new_doc.id}\n- 查看位置：文件编辑 -> 往来公函 -> 管理意见"
 
 def create_meeting_minutes_doc(project_name: str, meeting_time: str, meeting_topic: str, attendees: str, content: str, session: Session, current_user: User) -> str:
@@ -360,6 +384,17 @@ def create_meeting_minutes_doc(project_name: str, meeting_time: str, meeting_top
     session.add(new_doc)
     session.commit()
     session.refresh(new_doc)
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"会议纪要-{meeting_topic}",
+            content_text=minutes_text,
+            source_module="agent",
+        )
+    except Exception:
+        pass
+
     return f"会议纪要已生成并保存。\n- 文档标题：{new_doc.title}\n- 文档 ID：{new_doc.id}\n- 查看位置：文件编辑 -> 会议纪要"
 
 def create_feasibility_report_doc(project_name: str, report_type: str, auto_fill: bool, user_input: Optional[str], session: Session, current_user: User) -> str:
@@ -400,6 +435,17 @@ def create_feasibility_report_doc(project_name: str, report_type: str, auto_fill
     session.add(new_doc)
     session.commit()
     session.refresh(new_doc)
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"可行性研究报告-{project.name}",
+            content_text=json.dumps(structure, ensure_ascii=False),
+            source_module="agent",
+        )
+    except Exception:
+        pass
+
     return f"可行性研究报告已生成并保存。\n- 文档标题：{new_doc.title}\n- 文档 ID：{new_doc.id}\n- 查看位置：文件编辑 -> 可行性研究报告"
 
 def create_management_plan_doc(project_name: str, auto_fill: bool, user_input: Optional[str], session: Session, current_user: User) -> str:
@@ -439,6 +485,17 @@ def create_management_plan_doc(project_name: str, auto_fill: bool, user_input: O
     session.add(new_doc)
     session.commit()
     session.refresh(new_doc)
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"项目管理规划-{project.name}",
+            content_text=json.dumps(structure, ensure_ascii=False),
+            source_module="agent",
+        )
+    except Exception:
+        pass
+
     return f"项目管理规划已生成并保存。\n- 文档标题：{new_doc.title}\n- 文档 ID：{new_doc.id}\n- 查看位置：文件编辑 -> 项目管理规划"
 
 def create_monthly_report_doc(project_name: str, month: str, auto_fill: bool, session: Session, current_user: User) -> str:
@@ -477,6 +534,17 @@ def create_monthly_report_doc(project_name: str, month: str, auto_fill: bool, se
     session.add(new_doc)
     session.commit()
     session.refresh(new_doc)
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"项目月报-{project.name}-{month}",
+            content_text=json.dumps(structure, ensure_ascii=False),
+            source_module="agent",
+        )
+    except Exception:
+        pass
+
     return f"项目月报已生成并保存。\n- 文档标题：{new_doc.title}\n- 文档 ID：{new_doc.id}\n- 查看位置：文件编辑 -> 项目月报"
 
 def create_summary_report_doc(project_name: str, auto_fill: bool, user_input: Optional[str], session: Session, current_user: User) -> str:
@@ -516,6 +584,17 @@ def create_summary_report_doc(project_name: str, auto_fill: bool, user_input: Op
     session.add(new_doc)
     session.commit()
     session.refresh(new_doc)
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"项目总结报告-{project.name}",
+            content_text=json.dumps(structure, ensure_ascii=False),
+            source_module="agent",
+        )
+    except Exception:
+        pass
+
     return f"项目总结报告已生成并保存。\n- 文档标题：{new_doc.title}\n- 文档 ID：{new_doc.id}\n- 查看位置：文件编辑 -> 项目总结报告"
 
 def list_editor_documents(module_type: Optional[str], project_name: Optional[str], limit: int, session: Session, current_user: User) -> str:
@@ -553,7 +632,7 @@ def list_suppliers(session: Session, current_user: User) -> str:
     
     result = "供应商列表：\n"
     for s in suppliers:
-        result += f"- [ID: {s.id}] {s.name} (类别: {s.category}, 评价: {s.rating})\n"
+        result += f"- [ID: {s.id}] {s.name} (类别: {s.category})\n"
     return result
 
 def list_tasks_by_project(project_name: str, status: Optional[str], assignee: Optional[str], limit: int, session: Session, current_user: User) -> str:
@@ -807,7 +886,7 @@ def create_manual_knowledge_entry(task_node: str, title: str, content: str, proj
         "category": "Experience"
     }}
     """
-    meta = call_llm_json(prompt, system_prompt) or {"summary": "无摘要", "tags": [], "category": "Experience"}
+    meta = call_llm_json(prompt, system_prompt, lobster_agent="knowledge_consultant") or {"summary": "无摘要", "tags": [], "category": "Experience"}
     item = KnowledgeItem(
         title=title,
         category=meta.get("category", "Experience"),
@@ -1703,11 +1782,29 @@ def chat_with_assistant(query: str, history: List[Dict[str, str]], current_user:
                 ))
                 try_record_token_usage(session, current_user, final_response, "AI 助手最终响应")
                 final_content = final_response.choices[0].message.content or ""
+                try:
+                    GeneratedFileService.auto_save(
+                        user_id=current_user.id if current_user else 1,
+                        title=f"AI助手对话-{query[:50]}",
+                        content_text=final_content,
+                        source_module="agent",
+                    )
+                except Exception:
+                    pass
                 chunk_size = 20
                 for i in range(0, len(final_content), chunk_size):
                     yield final_content[i:i+chunk_size]
             else:
                 # No tools needed, direct response
+                try:
+                    GeneratedFileService.auto_save(
+                        user_id=current_user.id if current_user else 1,
+                        title=f"AI助手对话-{query[:50]}",
+                        content_text=content,
+                        source_module="agent",
+                    )
+                except Exception:
+                    pass
                 chunk_size = 20
                 for i in range(0, len(content), chunk_size):
                     yield content[i:i+chunk_size]
@@ -1752,7 +1849,16 @@ def chat_with_assistant(query: str, history: List[Dict[str, str]], current_user:
                     content = final_response.choices[0].message['content']
                 else:
                     content = response_message['content']
-                    
+
+                try:
+                    GeneratedFileService.auto_save(
+                        user_id=current_user.id if current_user else 1,
+                        title=f"AI助手对话-{query[:50]}",
+                        content_text=content,
+                        source_module="agent",
+                    )
+                except Exception:
+                    pass
                 chunk_size = 20
                 for i in range(0, len(content), chunk_size):
                     yield content[i:i+chunk_size]
