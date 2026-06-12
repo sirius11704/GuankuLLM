@@ -1,0 +1,315 @@
+"""
+已生成文件 API 路由。
+用户侧: GET / — 我的文件列表, GET /{id} — 详情, DELETE /{id} — 删除
+         GET /formats — 可用格式模板, POST /{id}/generate — 生成文件
+         GET /download/{id} — 下载文件
+管理员侧: GET /admin/all — 所有用户文件
+          GET/POST/PUT/DELETE /admin/formats — 格式模板管理
+          POST /admin/formats/suggest — Hermes 格式建议
+"""
+
+import os
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+
+from app.models.user import User
+from app.models.generated_file import (
+    FormatTemplateCreate,
+    FormatTemplateUpdate,
+    FormatSuggestRequest,
+    GenerateFileRequest,
+)
+from app.api import deps
+from app.services.generated_file_service import (
+    GeneratedFileService,
+    FormatTemplateService,
+)
+from app.services.file_agent import suggest_format
+
+router = APIRouter()
+admin_router = APIRouter()
+
+
+# ─── 用户侧路由 ─────────────────────────────────────────
+
+@router.get("/")
+def list_my_files(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """获取当前用户的已生成文件列表。"""
+    files, total = GeneratedFileService.list_user_files(
+        user_id=current_user.id,
+        offset=offset,
+        limit=limit,
+    )
+    return {
+        "success": True,
+        "data": [
+            {
+                "id": f.id,
+                "title": f.title,
+                "source_module": f.source_module,
+                "created_at": f.created_at.isoformat() if f.created_at else None,
+                "generated_format": f.generated_format,
+            }
+            for f in files
+        ],
+        "meta": {"total": total, "offset": offset, "limit": limit},
+    }
+
+
+@router.get("/formats")
+def list_available_formats(
+    file_type: Optional[str] = Query(None),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """获取可用的格式模板列表（用户侧，仅启用的）。"""
+    templates = FormatTemplateService.list_templates(
+        file_type=file_type,
+        active_only=True,
+    )
+    return {
+        "success": True,
+        "data": [
+            {
+                "id": t.id,
+                "name": t.name,
+                "file_type": t.file_type,
+                "description": t.description,
+                "usage_count": t.usage_count,
+            }
+            for t in templates
+        ],
+    }
+
+
+@router.get("/{file_id}")
+def get_file_detail(
+    file_id: int,
+    current_user: User = Depends(deps.get_current_user),
+):
+    """获取单个文件详情（含完整文本内容）。"""
+    gf = GeneratedFileService.get_file(file_id, user_id=current_user.id)
+    if not gf:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return {
+        "success": True,
+        "data": {
+            "id": gf.id,
+            "title": gf.title,
+            "content_text": gf.content_text,
+            "source_module": gf.source_module,
+            "source_id": gf.source_id,
+            "generated_path": gf.generated_path,
+            "generated_format": gf.generated_format,
+            "created_at": gf.created_at.isoformat() if gf.created_at else None,
+        },
+    }
+
+
+@router.delete("/{file_id}")
+def delete_my_file(
+    file_id: int,
+    current_user: User = Depends(deps.get_current_user),
+):
+    """删除我的文件。"""
+    ok = GeneratedFileService.delete_file(file_id, user_id=current_user.id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return {"success": True, "message": "文件已删除"}
+
+
+@router.post("/{file_id}/generate")
+def generate_formatted_file(
+    file_id: int,
+    req: GenerateFileRequest,
+    current_user: User = Depends(deps.get_current_user),
+):
+    """生成格式化文件。调用 Hermes file_formatter Agent。"""
+    try:
+        output_path = GeneratedFileService.generate_and_save(
+            file_id=file_id,
+            user_id=current_user.id,
+            file_type=req.file_type,
+            format_template_id=req.format_template_id,
+        )
+        return {
+            "success": True,
+            "data": {
+                "output_path": output_path,
+                "file_id": file_id,
+                "download_url": f"/api/v1/generated-files/download/{file_id}",
+            },
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/download/{file_id}")
+def download_file(
+    file_id: int,
+    current_user: User = Depends(deps.get_current_user),
+):
+    """下载生成的格式化文件。"""
+    gf = GeneratedFileService.get_file(file_id, user_id=current_user.id)
+    if not gf or not gf.generated_path:
+        raise HTTPException(status_code=404, detail="文件尚未生成或不存在")
+
+    if not os.path.isfile(gf.generated_path):
+        raise HTTPException(status_code=404, detail="生成文件已丢失，请重新生成")
+
+    ext_map = {"docx": "docx", "xlsx": "xlsx", "ppt": "pptx"}
+    ext = ext_map.get(gf.generated_format, "docx")
+    filename = f"{gf.title}.{ext}"
+
+    return FileResponse(
+        path=gf.generated_path,
+        filename=filename,
+        media_type="application/octet-stream",
+    )
+
+
+# ─── 管理员路由 ─────────────────────────────────────────
+
+@admin_router.get("/all")
+def admin_list_all_files(
+    user_id: Optional[int] = Query(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """管理员查看所有用户的生成文件。"""
+    files, total = GeneratedFileService.list_all_files(
+        user_id_filter=user_id,
+        offset=offset,
+        limit=limit,
+    )
+    return {
+        "success": True,
+        "data": [
+            {
+                "id": f.id,
+                "user_id": f.user_id,
+                "title": f.title,
+                "source_module": f.source_module,
+                "created_at": f.created_at.isoformat() if f.created_at else None,
+                "generated_format": f.generated_format,
+            }
+            for f in files
+        ],
+        "meta": {"total": total, "offset": offset, "limit": limit},
+    }
+
+
+@admin_router.delete("/files/{file_id}")
+def admin_delete_file(
+    file_id: int,
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """管理员删除任意文件。"""
+    ok = GeneratedFileService.delete_file(file_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return {"success": True, "message": "文件已删除"}
+
+
+# ─── 管理员格式模板管理 ──────────────────────────────────
+
+@admin_router.get("/formats")
+def admin_list_formats(
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """管理员列出所有格式模板（含停用的）。"""
+    templates = FormatTemplateService.list_all_templates()
+    return {
+        "success": True,
+        "data": [
+            {
+                "id": t.id,
+                "name": t.name,
+                "file_type": t.file_type,
+                "config_json": t.config_json,
+                "description": t.description,
+                "is_active": t.is_active,
+                "is_system": t.is_system,
+                "sort_order": t.sort_order,
+                "usage_count": t.usage_count,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+            }
+            for t in templates
+        ],
+    }
+
+
+@admin_router.post("/formats")
+def admin_create_format(
+    data: FormatTemplateCreate,
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """管理员新增格式模板。"""
+    template = FormatTemplateService.create_template(data, created_by=current_user.id)
+    return {"success": True, "data": {"id": template.id}}
+
+
+@admin_router.put("/formats/{template_id}")
+def admin_update_format(
+    template_id: int,
+    data: FormatTemplateUpdate,
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """管理员更新格式模板。"""
+    template = FormatTemplateService.update_template(template_id, data)
+    if not template:
+        raise HTTPException(status_code=404, detail="格式模板不存在")
+    return {"success": True, "data": {"id": template.id}}
+
+
+@admin_router.delete("/formats/{template_id}")
+def admin_delete_format(
+    template_id: int,
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """管理员删除格式模板。is_system 模板不可删除。"""
+    ok, msg = FormatTemplateService.delete_template(template_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg or "删除失败")
+    return {"success": True, "message": "格式已删除"}
+
+
+@admin_router.patch("/formats/{template_id}/toggle")
+def admin_toggle_format(
+    template_id: int,
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """管理员启用/停用格式模板。"""
+    template = FormatTemplateService.toggle_template(template_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="格式模板不存在")
+    return {
+        "success": True,
+        "data": {"id": template.id, "is_active": template.is_active},
+    }
+
+
+@admin_router.post("/formats/suggest")
+def admin_suggest_format(
+    req: FormatSuggestRequest,
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """调用 Hermes 获取格式建议。"""
+    try:
+        result = suggest_format(
+            name=req.name,
+            file_type=req.file_type,
+            scenario_description=req.scenario_description,
+        )
+        return {"success": True, "data": result}
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))

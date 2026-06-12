@@ -8,7 +8,7 @@ import time
 from app.core.config import settings
 from app.core.request_context import set_request_user_id
 from app.database import create_db_and_tables
-from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, editor, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents
+from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, editor, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents, generated_files
 from app.models.system import AccessLog
 from jose import jwt, JWTError
 from app.core import security
@@ -217,3 +217,5 @@ app.include_router(video_risk.router, prefix=f"{settings.API_V1_STR}/video-risk"
 app.include_router(token_usage.router, prefix=f"{settings.API_V1_STR}/token-usage", tags=["token-usage"])
 app.include_router(lobster.router, prefix=f"{settings.API_V1_STR}", tags=["lobster"])
 app.include_router(agents.router, prefix=f"{settings.API_V1_STR}", tags=["agents"])
+app.include_router(generated_files.router, prefix=f"{settings.API_V1_STR}/generated-files", tags=["generated-files"])
+app.include_router(generated_files.admin_router, prefix=f"{settings.API_V1_STR}/generated-files/admin", tags=["generated-files-admin"])
