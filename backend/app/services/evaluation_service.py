@@ -14,6 +14,7 @@ from app.models.evaluation import (
     ComprehensiveReportInput
 )
 from app.services.project_service import call_llm_text
+from app.services.generated_file_service import GeneratedFileService
 from uuid import uuid4
 
 # Default Coefficients
@@ -607,8 +608,18 @@ def generate_comprehensive_report(session: Session, input_data: ComprehensiveRep
     使用Markdown格式。
     """
     
-    report_content = call_llm_text(prompt, system_prompt)
-    
+    report_content = call_llm_text(prompt, system_prompt, lobster_agent="report_engine")
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=1,
+            title=f"项目后评价报告-{project.name}",
+            content_text=report_content,
+            source_module="evaluation",
+        )
+    except Exception:
+        pass
+
     # Parse sections (Simple split or just store full text)
     # For now, store full text in project_experience and summary in others
     
@@ -881,8 +892,18 @@ def generate_post_evaluation(session: Session, project_id: int, config: Dict[str
     请确保分析深入，不要只罗列数据，要挖掘数据背后的管理含义。
     """
     
-    report_content = call_llm_text(prompt, system_prompt)
-    
+    report_content = call_llm_text(prompt, system_prompt, lobster_agent="report_engine")
+
+    try:
+        GeneratedFileService.auto_save(
+            user_id=1,
+            title=f"后评价报告-{project.name}",
+            content_text=report_content,
+            source_module="evaluation",
+        )
+    except Exception:
+        pass
+
     # 3. Create Record
     # Check if exists, delete old one? Or update?
     existing = session.exec(select(PostEvaluation).where(PostEvaluation.project_id == project_id)).first()
