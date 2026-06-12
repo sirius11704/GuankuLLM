@@ -8,6 +8,7 @@ from app.models.risk import RiskRecord, RiskLibraryItem, RiskLibraryItemCreate
 from app.models.knowledge import KnowledgeItem
 from app.models.user import User, UserRole
 from app.services.project_service import call_llm_json
+from app.services.generated_file_service import GeneratedFileService
 
 
 def get_risk_library(session: Session, project_id: Optional[int] = None) -> List[RiskLibraryItem]:
@@ -159,7 +160,17 @@ def analyze_project_risks(
             current_user=current_user,
             session=session,
             usage_description="项目风险分析",
+            lobster_agent="project_planner",
         )
+        try:
+            GeneratedFileService.auto_save(
+                user_id=current_user.id if current_user else 1,
+                title=f"风险分析-{project.name}",
+                content_text=json.dumps(result, ensure_ascii=False) if result else "",
+                source_module="risk",
+            )
+        except Exception:
+            pass
         llm_risks = []
         if result:
             llm_risks = result if isinstance(result, list) else result.get("risks", [])
