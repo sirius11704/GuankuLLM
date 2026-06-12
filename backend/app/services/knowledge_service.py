@@ -2,6 +2,7 @@ import json
 from typing import List, Dict, Any, Optional
 from app.models.user import User
 from app.services.project_service import call_llm_json, call_llm_text
+from app.services.generated_file_service import GeneratedFileService
 from app.models.knowledge import KnowledgeItem
 from app.models.project import Project, Task, WorkLog
 from sqlmodel import Session, select
@@ -27,8 +28,8 @@ def analyze_uploaded_document(filename: str, content: str, existing_projects: Li
     请分析该文档，提取关键信息并分类。
     
     【重要任务：项目关联】
-    请判断该文档是否属于上述“现有系统中的项目列表”中的某一个。
-    - 如果文档内容或标题暗示它属于某个现有项目（支持模糊匹配，例如“工人体育场”应匹配“工体改造复建”，“某某园区”匹配“某某科技园区”），请在 "project_name" 字段返回该**现有项目的标准名称**（必须完全一致）。
+    请判断该文档是否属于上述"现有系统中的项目列表"中的某一个。
+    - 如果文档内容或标题暗示它属于某个现有项目（支持模糊匹配，例如"工人体育场"应匹配"工体改造复建"，"某某园区"匹配"某某科技园区"），请在 "project_name" 字段返回该**现有项目的标准名称**（必须完全一致）。
     - 如果不属于任何现有项目，"project_name" 返回 null。
     
     請输出JSON格式：
@@ -59,7 +60,7 @@ def analyze_uploaded_document(filename: str, content: str, existing_projects: Li
     """
     
     try:
-        res = call_llm_json(prompt, system_prompt)
+        res = call_llm_json(prompt, system_prompt, lobster_agent="knowledge_consultant")
         if not res:
              print("LLM returned None, using fallback.")
              raise Exception("LLM returned None")
@@ -119,6 +120,7 @@ def analyze_requirements(
             current_user=current_user,
             session=session,
             usage_description="需求分析",
+            lobster_agent="project_planner",
         )
         # Ensure mermaid code is clean
         if result and "flowchart_mermaid" in result:
@@ -128,6 +130,15 @@ def analyze_requirements(
              elif "```" in mermaid:
                  mermaid = mermaid.split("```")[1]
              result["flowchart_mermaid"] = mermaid.strip()
+        try:
+            GeneratedFileService.auto_save(
+                user_id=current_user.id if current_user else 1,
+                title="需求分析报告",
+                content_text=result.get("analysis", json.dumps(result, ensure_ascii=False)),
+                source_module="knowledge",
+            )
+        except Exception:
+            pass
         return result
     except Exception as e:
         print(f"Error in analyze_requirements: {e}")
@@ -176,6 +187,7 @@ def query_policy(
         current_user=current_user,
         session=session,
         usage_description="政策查询",
+        lobster_agent="knowledge_consultant",
     )
 
 def query_project_data(project: Project, query: str, tasks: List[Task], logs: List[WorkLog], doc_context: str = "") -> str:
@@ -209,7 +221,17 @@ def query_project_data(project: Project, query: str, tasks: List[Task], logs: Li
     请根据上下文回答用户的问题。如果信息不足，请说明。
     """
     
-    return call_llm_text(prompt, system_prompt)
+    result = call_llm_text(prompt, system_prompt, lobster_agent="knowledge_consultant")
+    try:
+        GeneratedFileService.auto_save(
+            user_id=1,
+            title=f"项目数据查询-{project.name}",
+            content_text=result,
+            source_module="knowledge",
+        )
+    except Exception:
+        pass
+    return result
 
 def search_knowledge_with_priority(query: str, project_id: Optional[int], session: Session, limit: int = 10) -> List[Dict[str, Any]]:
     """
@@ -339,13 +361,13 @@ def extract_keywords_from_advice(advice: str) -> List[str]:
     工作建议：
     {advice}
     
-    请从中提取出建议中提到的、或者可能涉及的“文档”、“表格”、“单据”、“报告”等关键名词。
+    请从中提取出建议中提到的、或者可能涉及的"文档"、"表格"、"单据"、"报告"等关键名词。
     只返回关键词列表JSON，例如 ["场地移交单", "开工报告"]。如果不涉及，返回 []。
     """
     try:
         if not advice or advice.startswith("Error calling LLM:"):
             return []
-        keywords = call_llm_json(prompt, system_prompt)
+        keywords = call_llm_json(prompt, system_prompt, lobster_agent="knowledge_consultant")
         return keywords if isinstance(keywords, list) else []
     except:
         return []
@@ -377,53 +399,131 @@ def search_files_by_keywords(keywords: List[str], session: Session) -> List[Know
     found_items.sort(key=lambda x: x[0], reverse=True)
     return [item for _, item in found_items[:3]]
 
-def generate_task_suggestion(task: Task, project_name: str, knowledge_data: Dict[str, Any]) -> str:
+def generate_task_suggestion(task: Task, project_name: str, knowledge_data: Dict[str, Any]) -> Dict[str, Any]:
     manual_context = ""
     if knowledge_data["manual_entries"]:
         manual_context = "【专家经验库（高优先级）】\n"
         for item in knowledge_data["manual_entries"]:
             manual_context += f"- 任务节点：{item.task_node}\n  标题：{item.title}\n  内容：{item.parsed_content[:500]}...\n\n"
-            
+
     file_context = ""
     if knowledge_data["related_files"]:
         file_context = "【相关文档资料】\n"
         for item in knowledge_data["related_files"]:
             file_context += f"- 标题：{item.title}\n  摘要：{item.content_summary}\n\n"
-            
+
     system_prompt = "你是一个经验丰富的工程项目管理顾问。"
     prompt = f"""
     当前任务：{task.name}
     所属项目：{project_name}
     任务状态：{task.status}
     截止时间：{task.end_time}
-    
+
     请结合以下知识库和文档资料，为该任务提供具体的工作建议。
-    
+
     参考资料：
     {manual_context}
     {file_context}
-    
-    要求：
-    1. 优先参考【专家经验库】中的内容。
-    2. 如果有相关的文档资料，请明确指出可以参考哪些文档（引用文档标题）。
-    3. 给出3-5条具体的操作建议。
-    """
-    
-    result = call_llm_text(prompt, system_prompt)
-    if result and not result.startswith("Error calling LLM:"):
-        return result
 
-    # Rule-based fallback to avoid surfacing raw authentication/runtime errors to users.
-    suggestions: List[str] = []
+    【输出要求】
+    请严格按照以下JSON格式输出，不要输出其他内容：
+
+    {{
+        "problem_analysis": "问题分析：分析该任务的核心问题、难点和关键风险点",
+        "execution_advice": "执行建议：给出3-5条具体可执行的操作建议，每条建议用换行分隔",
+        "referenced_standards": ["引用的标准或文档1", "引用的标准或文档2"]
+    }}
+
+    【注意事项】
+    1. 问题分析要简洁明了，突出重点，不超过100字
+    2. 执行建议要具体可操作，避免空泛的表述，不要使用"作为...应该..."等口语化表达
+    3. 引用标准只列出文档标题，不要包含多余描述
+    4. 优先参考【专家经验库】中的内容
+    5. 如果有相关的文档资料，在引用标准中列出文档标题
+    """
+
+    try:
+        result = call_llm_json(prompt, system_prompt, lobster_agent="project_planner")
+        if result and isinstance(result, dict):
+            # 清理口语化表述
+            result["problem_analysis"] = clean_oral_expression(result.get("problem_analysis", ""))
+            result["execution_advice"] = clean_oral_expression(result.get("execution_advice", ""))
+            # 确保 referenced_standards 始终是列表类型
+            standards = result.get("referenced_standards", [])
+            if isinstance(standards, str):
+                standards = [s.strip() for s in standards.replace("、", ",").split(",") if s.strip()]
+            elif not isinstance(standards, list):
+                standards = []
+            result["referenced_standards"] = standards
+            try:
+                GeneratedFileService.auto_save(
+                    user_id=1,
+                    title=f"任务建议-{task.name}",
+                    content_text=json.dumps(result, ensure_ascii=False),
+                    source_module="knowledge",
+                )
+            except Exception:
+                pass
+            return result
+    except Exception as e:
+        print(f"Error generating structured suggestion: {e}")
+
+    # Rule-based fallback
+    problem_analysis = f"任务「{task.name}」当前状态为{task.status}，需要明确任务目标、关键交付物和完成标准。"
+    execution_advice_parts: List[str] = []
+    referenced_standards: List[str] = []
+
     if knowledge_data["manual_entries"]:
         top_manual = knowledge_data["manual_entries"][0]
-        suggestions.append(f"优先参考专家经验《{top_manual.title}》，先梳理任务边界、关键输入和完成标准。")
+        execution_advice_parts.append(f"参考专家经验《{top_manual.title}》，梳理任务边界和关键输入")
+        referenced_standards.append(top_manual.title)
+
     if knowledge_data["related_files"]:
-        top_files = "、".join([f"《{item.title}》" for item in knowledge_data["related_files"][:3]])
-        suggestions.append(f"建议先阅读相关资料：{top_files}，提取与“{task.name}”直接相关的条款或流程。")
-    suggestions.extend([
-        "将任务拆为“准备-执行-复核”三步，明确每一步的产出物与完成时间。",
-        "优先处理会影响后续任务的关键项，并同步风险与阻塞点给项目经理。",
-        "提交前做一次自检：目标是否达成、证据是否齐全、结论是否可追溯。",
+        top_files = [item.title for item in knowledge_data["related_files"][:3]]
+        execution_advice_parts.append(f"阅读相关资料：{'、'.join([f'《{t}》' for t in top_files])}")
+        referenced_standards.extend(top_files)
+
+    execution_advice_parts.extend([
+        "将任务拆分为准备、执行、复核三个阶段，明确各阶段产出物",
+        "识别关键路径和潜在风险点，提前制定应对措施",
+        "完成前进行自检：目标达成度、证据完整性、结论可追溯性",
     ])
-    return "\n".join(f"{idx + 1}. {item}" for idx, item in enumerate(suggestions[:5]))
+
+    return {
+        "problem_analysis": problem_analysis,
+        "execution_advice": "\n".join(execution_advice_parts),
+        "referenced_standards": referenced_standards
+    }
+
+
+def clean_oral_expression(text: str) -> str:
+    """清理LLM输出中的口语化表述"""
+    if not text:
+        return text
+
+    # 删除常见的口语化前缀
+    oral_patterns = [
+        "作为", "首先，", "其次，", "最后，", "总的来说，", "综上所述，",
+        "需要注意的是，", "值得一提的是，", "建议您", "请您",
+    ]
+
+    lines = text.split("\n")
+    cleaned_lines = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+
+        # 删除口语化前缀
+        for pattern in oral_patterns:
+            if line.startswith(pattern):
+                line = line[len(pattern):]
+                break
+
+        # 清理开头的标点符号
+        line = line.lstrip("，,、。.")
+
+        if line:
+            cleaned_lines.append(line)
+
+    return "\n".join(cleaned_lines)
