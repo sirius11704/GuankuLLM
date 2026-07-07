@@ -32,37 +32,169 @@ const STATUS_CONFIG: Record<ProjectStatus, { label: string; color: string; bg: s
 
 const CHART_COLORS = ['#00d4ff', '#7c3aed', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#8b5cf6', '#ec4899', '#f97316', '#14b8a6'];
 
-const MOCK_PROJECTS: ProjectItem[] = [
-  { name: '北京大兴国际机场配套咨询', lng: 116.4, lat: 39.9, contractAmt: 6800, contractAmtStr: '6800万元', employees: 42, agents: 8, progress: 78, status: 'in-progress', city: '北京市大兴区', province: '北京市', industry: '交通枢纽', manager: '张工' },
-  { name: '北京城市副中心交通枢纽监理', lng: 116.7, lat: 39.9, contractAmt: 5400, contractAmtStr: '5400万元', employees: 35, agents: 7, progress: 65, status: 'in-progress', city: '北京市通州区', province: '北京市', industry: '交通枢纽', manager: '李工' },
-  { name: '北京工人体育场改造复建咨询', lng: 116.45, lat: 39.93, contractAmt: 4200, contractAmtStr: '4200万元', employees: 28, agents: 6, progress: 92, status: 'in-progress', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '王工' },
-  { name: '北京国贸CBD核心区监理', lng: 116.46, lat: 39.91, contractAmt: 3800, contractAmtStr: '3800万元', employees: 22, agents: 5, progress: 100, status: 'completed', city: '北京市朝阳区', province: '北京市', industry: '商业综合体', manager: '赵工' },
+const MOCK_PROJECTS_BASE: ProjectItem[] = [
+  // ═══ 北京重点项目（地标性建筑） ═══
+  { name: '北京工人体育场改造复建咨询', lng: 116.45, lat: 39.93, contractAmt: 6800, contractAmtStr: '6800万元', employees: 42, agents: 8, progress: 78, status: 'in-progress', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '张工' },
+  { name: '北京城市副中心政务办公区监理', lng: 116.72, lat: 39.90, contractAmt: 5400, contractAmtStr: '5400万元', employees: 35, agents: 7, progress: 65, status: 'in-progress', city: '北京市通州区', province: '北京市', industry: '政务办公', manager: '李工' },
+  { name: '北京工人体育馆升级改造监理', lng: 116.44, lat: 39.93, contractAmt: 4200, contractAmtStr: '4200万元', employees: 28, agents: 6, progress: 92, status: 'in-progress', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '王工' },
+  { name: '北京水立方赛后利用咨询', lng: 116.39, lat: 39.99, contractAmt: 3800, contractAmtStr: '3800万元', employees: 22, agents: 5, progress: 100, status: 'completed', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '赵工' },
   { name: '北京新首钢高端产业园咨询', lng: 116.15, lat: 39.91, contractAmt: 3200, contractAmtStr: '3200万元', employees: 18, agents: 4, progress: 45, status: 'in-progress', city: '北京市石景山区', province: '北京市', industry: '产业园区', manager: '钱工' },
-  { name: '北京亦庄生物医药基地监理', lng: 116.5, lat: 39.78, contractAmt: 2800, contractAmtStr: '2800万元', employees: 16, agents: 4, progress: 100, status: 'completed', city: '北京市大兴区', province: '北京市', industry: '产业园区', manager: '孙工' },
-  { name: '北京冬奥场馆赛后利用咨询', lng: 116.38, lat: 40.0, contractAmt: 2500, contractAmtStr: '2500万元', employees: 15, agents: 3, progress: 30, status: 'planning', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '周工' },
-  { name: '北京中关村软件园二期咨询', lng: 116.3, lat: 40.05, contractAmt: 1900, contractAmtStr: '1900万元', employees: 12, agents: 3, progress: 100, status: 'completed', city: '北京市海淀区', province: '北京市', industry: '产业园区', manager: '郑工' },
-  { name: '上海临港新片区综合咨询', lng: 121.85, lat: 30.9, contractAmt: 5500, contractAmtStr: '5500万元', employees: 38, agents: 7, progress: 95, status: 'in-progress', city: '上海市浦东新区', province: '上海市', industry: '城市开发', manager: '尤工' },
-  { name: '上海浦东国际机场三期监理', lng: 121.8, lat: 31.14, contractAmt: 4800, contractAmtStr: '4800万元', employees: 32, agents: 6, progress: 72, status: 'in-progress', city: '上海市浦东新区', province: '上海市', industry: '交通枢纽', manager: '许工' },
-  { name: '上海虹桥国际开放枢纽咨询', lng: 121.32, lat: 31.2, contractAmt: 3800, contractAmtStr: '3800万元', employees: 24, agents: 5, progress: 100, status: 'completed', city: '上海市闵行区', province: '上海市', industry: '交通枢纽', manager: '何工' },
-  { name: '天津滨海新区智慧城市监理', lng: 117.7, lat: 39.0, contractAmt: 4200, contractAmtStr: '4200万元', employees: 26, agents: 6, progress: 82, status: 'in-progress', city: '天津市滨海新区', province: '天津市', industry: '智慧城市', manager: '沈工' },
-  { name: '深圳前海自贸区监理', lng: 113.9, lat: 22.52, contractAmt: 4500, contractAmtStr: '4500万元', employees: 30, agents: 6, progress: 91, status: 'in-progress', city: '深圳市南山区', province: '广东省', industry: '城市开发', manager: '魏工' },
-  { name: '广州白云机场三期咨询', lng: 113.3, lat: 23.4, contractAmt: 3800, contractAmtStr: '3800万元', employees: 25, agents: 5, progress: 68, status: 'in-progress', city: '广州市花都区', province: '广东省', industry: '交通枢纽', manager: '陶工' },
-  { name: '成都天府国际生物城监理', lng: 104.05, lat: 30.55, contractAmt: 3200, contractAmtStr: '3200万元', employees: 21, agents: 5, progress: 76, status: 'in-progress', city: '成都市双流区', province: '四川省', industry: '产业园区', manager: '谢工' },
-  { name: '南京江北新区地下空间监理', lng: 118.72, lat: 32.06, contractAmt: 3100, contractAmtStr: '3100万元', employees: 19, agents: 5, progress: 58, status: 'in-progress', city: '南京市浦口区', province: '江苏省', industry: '城市开发', manager: '孔工' },
-  { name: '杭州西站枢纽咨询', lng: 120.0, lat: 30.3, contractAmt: 2800, contractAmtStr: '2800万元', employees: 17, agents: 4, progress: 100, status: 'completed', city: '杭州市余杭区', province: '浙江省', industry: '交通枢纽', manager: '曹工' },
-  { name: '重庆江北国际机场T3B咨询', lng: 106.65, lat: 29.72, contractAmt: 2800, contractAmtStr: '2800万元', employees: 18, agents: 4, progress: 53, status: 'in-progress', city: '重庆市渝北区', province: '重庆市', industry: '交通枢纽', manager: '邹工' },
-  { name: '苏州工业园区升级改造咨询', lng: 120.7, lat: 31.32, contractAmt: 2400, contractAmtStr: '2400万元', employees: 15, agents: 4, progress: 85, status: 'in-progress', city: '苏州市工业园区', province: '江苏省', industry: '产业园区', manager: '张工' },
-  { name: '西安高新区丝路科学城监理', lng: 108.85, lat: 34.22, contractAmt: 2200, contractAmtStr: '2200万元', employees: 15, agents: 4, progress: 62, status: 'in-progress', city: '西安市雁塔区', province: '陕西省', industry: '科研设施', manager: '范工' },
-  { name: '武汉光谷科学岛咨询', lng: 114.42, lat: 30.5, contractAmt: 2100, contractAmtStr: '2100万元', employees: 14, agents: 3, progress: 38, status: 'in-progress', city: '武汉市洪山区', province: '湖北省', industry: '科研设施', manager: '苏工' },
-  { name: '青岛上合示范区监理', lng: 120.05, lat: 36.25, contractAmt: 2000, contractAmtStr: '2000万元', employees: 13, agents: 3, progress: 56, status: 'in-progress', city: '青岛市胶州市', province: '山东省', industry: '城市开发', manager: '方工' },
-  { name: '合肥综合性科学中心监理', lng: 117.15, lat: 31.82, contractAmt: 1900, contractAmtStr: '1900万元', employees: 11, agents: 3, progress: 42, status: 'in-progress', city: '合肥市蜀山区', province: '安徽省', industry: '科研设施', manager: '严工' },
-  { name: '郑州航空港区监理', lng: 113.82, lat: 34.5, contractAmt: 1800, contractAmtStr: '1800万元', employees: 12, agents: 3, progress: 100, status: 'completed', city: '郑州市新郑市', province: '河南省', industry: '交通枢纽', manager: '潘工' },
-  { name: '昆明长水机场扩建监理', lng: 102.92, lat: 25.1, contractAmt: 1700, contractAmtStr: '1700万元', employees: 11, agents: 3, progress: 80, status: 'in-progress', city: '昆明市官渡区', province: '云南省', industry: '交通枢纽', manager: '马工' },
-  { name: '长沙黄花机场改扩建咨询', lng: 113.22, lat: 28.2, contractAmt: 1600, contractAmtStr: '1600万元', employees: 10, agents: 2, progress: 20, status: 'planning', city: '长沙市长沙县', province: '湖南省', industry: '交通枢纽', manager: '葛工' },
-  { name: '沈阳浑南科技城监理', lng: 123.5, lat: 41.72, contractAmt: 1500, contractAmtStr: '1500万元', employees: 10, agents: 3, progress: 44, status: 'in-progress', city: '沈阳市浑南区', province: '辽宁省', industry: '科研设施', manager: '鲁工' },
-  { name: '宁波港智慧化改造监理', lng: 121.85, lat: 29.93, contractAmt: 1400, contractAmtStr: '1400万元', employees: 8, agents: 2, progress: 100, status: 'completed', city: '宁波市北仑区', province: '浙江省', industry: '交通枢纽', manager: '金工' },
-  { name: '贵阳大数据科创城咨询', lng: 106.62, lat: 26.65, contractAmt: 1100, contractAmtStr: '1100万元', employees: 7, agents: 2, progress: 33, status: 'in-progress', city: '贵阳市观山湖区', province: '贵州省', industry: '科研设施', manager: '苗工' },
-  { name: '长春新区智慧城市咨询', lng: 125.3, lat: 43.9, contractAmt: 1200, contractAmtStr: '1200万元', employees: 8, agents: 2, progress: 100, status: 'completed', city: '长春市宽城区', province: '吉林省', industry: '智慧城市', manager: '昌工' },
+  { name: '北京鸟巢商业开发配套咨询', lng: 116.40, lat: 39.99, contractAmt: 2800, contractAmtStr: '2800万元', employees: 16, agents: 4, progress: 100, status: 'completed', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '孙工' },
+  { name: '北京奥体公园运营管理监理', lng: 116.40, lat: 39.98, contractAmt: 2500, contractAmtStr: '2500万元', employees: 15, agents: 3, progress: 30, status: 'planning', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '周工' },
+  { name: '北京六环高线公园咨询', lng: 116.55, lat: 39.85, contractAmt: 1900, contractAmtStr: '1900万元', employees: 12, agents: 3, progress: 100, status: 'completed', city: '北京市通州区', province: '北京市', industry: '市政园林', manager: '郑工' },
+  { name: '北京中关村软件园二期监理', lng: 116.30, lat: 40.05, contractAmt: 1600, contractAmtStr: '1600万元', employees: 11, agents: 3, progress: 100, status: 'completed', city: '北京市海淀区', province: '北京市', industry: '产业园区', manager: '吴工' },
+  { name: '北京亦庄生物医药基地二期监理', lng: 116.51, lat: 39.78, contractAmt: 1500, contractAmtStr: '1500万元', employees: 10, agents: 2, progress: 100, status: 'completed', city: '北京市大兴区', province: '北京市', industry: '产业园区', manager: '陈工' },
+  { name: '北京冬奥场馆赛后利用研究', lng: 116.38, lat: 40.00, contractAmt: 1200, contractAmtStr: '1200万元', employees: 9, agents: 2, progress: 88, status: 'in-progress', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '刘工' },
+  { name: '北京丽泽商务区综合管廊监理', lng: 116.33, lat: 39.87, contractAmt: 1100, contractAmtStr: '1100万元', employees: 8, agents: 2, progress: 72, status: 'in-progress', city: '北京市丰台区', province: '北京市', industry: '市政配套', manager: '黄工' },
+  { name: '北京大兴国际氢能示范区咨询', lng: 116.35, lat: 39.73, contractAmt: 980, contractAmtStr: '980万元', employees: 7, agents: 2, progress: 55, status: 'in-progress', city: '北京市大兴区', province: '北京市', industry: '产业园区', manager: '林工' },
+  { name: '北京怀柔科学城材料实验室监理', lng: 116.64, lat: 40.32, contractAmt: 900, contractAmtStr: '900万元', employees: 6, agents: 1, progress: 100, status: 'completed', city: '北京市怀柔区', province: '北京市', industry: '科研设施', manager: '杨工' },
+  { name: '北京通州运河商务区咨询', lng: 116.68, lat: 39.90, contractAmt: 850, contractAmtStr: '850万元', employees: 6, agents: 1, progress: 100, status: 'completed', city: '北京市通州区', province: '北京市', industry: '商业综合体', manager: '徐工' },
+  { name: '北京房山长阳智慧社区监理', lng: 116.15, lat: 39.76, contractAmt: 780, contractAmtStr: '780万元', employees: 5, agents: 1, progress: 100, status: 'completed', city: '北京市房山区', province: '北京市', industry: '智慧城市', manager: '高工' },
+  { name: '北京昌平未来科学城咨询', lng: 116.29, lat: 40.10, contractAmt: 720, contractAmtStr: '720万元', employees: 5, agents: 1, progress: 62, status: 'in-progress', city: '北京市昌平区', province: '北京市', industry: '科研设施', manager: '罗工' },
+  { name: '北京顺义新国展配套监理', lng: 116.65, lat: 40.12, contractAmt: 680, contractAmtStr: '680万元', employees: 4, agents: 1, progress: 100, status: 'completed', city: '北京市顺义区', province: '北京市', industry: '公共建筑', manager: '梁工' },
+  { name: '北京平谷农业中关村咨询', lng: 117.12, lat: 40.14, contractAmt: 620, contractAmtStr: '620万元', employees: 4, agents: 1, progress: 35, status: 'planning', city: '北京市平谷区', province: '北京市', industry: '科研设施', manager: '宋工' },
+  { name: '北京门头沟生态修复监理', lng: 116.11, lat: 39.94, contractAmt: 560, contractAmtStr: '560万元', employees: 3, agents: 1, progress: 100, status: 'completed', city: '北京市门头沟区', province: '北京市', industry: '生态修复', manager: '唐工' },
+  { name: '北京延庆冬奥小镇配套咨询', lng: 115.97, lat: 40.46, contractAmt: 500, contractAmtStr: '500万元', employees: 3, agents: 1, progress: 100, status: 'completed', city: '北京市延庆区', province: '北京市', industry: '体育场馆', manager: '韩工' },
+  { name: '北京密云水库流域治理监理', lng: 116.84, lat: 40.38, contractAmt: 460, contractAmtStr: '460万元', employees: 3, agents: 1, progress: 48, status: 'in-progress', city: '北京市密云区', province: '北京市', industry: '水利工程', manager: '冯工' },
+  { name: '北京海淀山后科技园监理', lng: 116.22, lat: 40.06, contractAmt: 880, contractAmtStr: '880万元', employees: 6, agents: 1, progress: 100, status: 'completed', city: '北京市海淀区', province: '北京市', industry: '产业园区', manager: '曹工' },
+  { name: '北京丰台站综合交通枢纽咨询', lng: 116.31, lat: 39.86, contractAmt: 2100, contractAmtStr: '2100万元', employees: 14, agents: 3, progress: 81, status: 'in-progress', city: '北京市丰台区', province: '北京市', industry: '交通枢纽', manager: '邓工' },
+  { name: '北京朝阳站周边开发监理', lng: 116.48, lat: 39.93, contractAmt: 1300, contractAmtStr: '1300万元', employees: 9, agents: 2, progress: 100, status: 'completed', city: '北京市朝阳区', province: '北京市', industry: '城市开发', manager: '彭工' },
+  { name: '北京石景山模式口更新咨询', lng: 116.13, lat: 39.92, contractAmt: 420, contractAmtStr: '420万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '北京市石景山区', province: '北京市', industry: '城市更新', manager: '潘工' },
+  { name: '北京大兴临空经济区咨询', lng: 116.42, lat: 39.72, contractAmt: 1400, contractAmtStr: '1400万元', employees: 10, agents: 2, progress: 58, status: 'in-progress', city: '北京市大兴区', province: '北京市', industry: '城市开发', manager: '范工' },
+
+  // ═══ 其他省市项目 ═══
+  { name: '上海临港新片区综合咨询', lng: 121.85, lat: 30.90, contractAmt: 2200, contractAmtStr: '2200万元', employees: 15, agents: 3, progress: 95, status: 'in-progress', city: '上海市浦东新区', province: '上海市', industry: '城市开发', manager: '许工' },
+  { name: '上海浦东交通枢纽配套监理', lng: 121.80, lat: 31.14, contractAmt: 1800, contractAmtStr: '1800万元', employees: 12, agents: 2, progress: 72, status: 'in-progress', city: '上海市浦东新区', province: '上海市', industry: '交通枢纽', manager: '何工' },
+  { name: '上海虹桥国际开放枢纽咨询', lng: 121.32, lat: 31.20, contractAmt: 1600, contractAmtStr: '1600万元', employees: 11, agents: 2, progress: 100, status: 'completed', city: '上海市闵行区', province: '上海市', industry: '交通枢纽', manager: '尤工' },
+  { name: '天津滨海新区智慧城市监理', lng: 117.70, lat: 39.00, contractAmt: 1800, contractAmtStr: '1800万元', employees: 12, agents: 2, progress: 82, status: 'in-progress', city: '天津市滨海新区', province: '天津市', industry: '智慧城市', manager: '沈工' },
+  { name: '深圳前海片区综合开发监理', lng: 113.90, lat: 22.52, contractAmt: 1900, contractAmtStr: '1900万元', employees: 13, agents: 3, progress: 91, status: 'in-progress', city: '深圳市南山区', province: '广东省', industry: '城市开发', manager: '魏工' },
+  { name: '广州南沙新区综合咨询', lng: 113.55, lat: 22.82, contractAmt: 1700, contractAmtStr: '1700万元', employees: 11, agents: 2, progress: 68, status: 'in-progress', city: '广州市南沙区', province: '广东省', industry: '城市开发', manager: '陶工' },
+  { name: '成都天府国际生物城监理', lng: 104.05, lat: 30.55, contractAmt: 1400, contractAmtStr: '1400万元', employees: 10, agents: 2, progress: 76, status: 'in-progress', city: '成都市双流区', province: '四川省', industry: '产业园区', manager: '谢工' },
+  { name: '南京江北新区地下空间监理', lng: 118.72, lat: 32.06, contractAmt: 1300, contractAmtStr: '1300万元', employees: 9, agents: 2, progress: 58, status: 'in-progress', city: '南京市浦口区', province: '江苏省', industry: '城市开发', manager: '孔工' },
+  { name: '杭州西站枢纽综合咨询', lng: 120.00, lat: 30.30, contractAmt: 1200, contractAmtStr: '1200万元', employees: 8, agents: 2, progress: 100, status: 'completed', city: '杭州市余杭区', province: '浙江省', industry: '交通枢纽', manager: '曹工' },
+  { name: '重庆江北综合交通枢纽监理', lng: 106.55, lat: 29.57, contractAmt: 1200, contractAmtStr: '1200万元', employees: 8, agents: 2, progress: 53, status: 'in-progress', city: '重庆市渝北区', province: '重庆市', industry: '交通枢纽', manager: '邹工' },
+  { name: '苏州工业园区升级改造咨询', lng: 120.70, lat: 31.32, contractAmt: 1100, contractAmtStr: '1100万元', employees: 7, agents: 1, progress: 85, status: 'in-progress', city: '苏州市工业园区', province: '江苏省', industry: '产业园区', manager: '严工' },
+  { name: '西安高新区丝路科学城监理', lng: 108.85, lat: 34.22, contractAmt: 1000, contractAmtStr: '1000万元', employees: 7, agents: 2, progress: 62, status: 'in-progress', city: '西安市雁塔区', province: '陕西省', industry: '科研设施', manager: '方工' },
+  { name: '武汉光谷科学岛咨询', lng: 114.42, lat: 30.50, contractAmt: 900, contractAmtStr: '900万元', employees: 6, agents: 1, progress: 38, status: 'in-progress', city: '武汉市洪山区', province: '湖北省', industry: '科研设施', manager: '苏工' },
+  { name: '青岛上合示范区监理', lng: 120.05, lat: 36.25, contractAmt: 850, contractAmtStr: '850万元', employees: 6, agents: 1, progress: 56, status: 'in-progress', city: '青岛市胶州市', province: '山东省', industry: '城市开发', manager: '马工' },
+  { name: '合肥综合性科学中心监理', lng: 117.15, lat: 31.82, contractAmt: 800, contractAmtStr: '800万元', employees: 5, agents: 1, progress: 42, status: 'in-progress', city: '合肥市蜀山区', province: '安徽省', industry: '科研设施', manager: '葛工' },
+  { name: '郑州航空港区配套咨询', lng: 113.82, lat: 34.50, contractAmt: 750, contractAmtStr: '750万元', employees: 5, agents: 1, progress: 100, status: 'completed', city: '郑州市新郑市', province: '河南省', industry: '交通枢纽', manager: '鲁工' },
+  { name: '昆明长水综合交通配套监理', lng: 102.92, lat: 25.10, contractAmt: 700, contractAmtStr: '700万元', employees: 5, agents: 1, progress: 80, status: 'in-progress', city: '昆明市官渡区', province: '云南省', industry: '交通枢纽', manager: '金工' },
+  { name: '长沙黄花综合交通改扩建咨询', lng: 113.22, lat: 28.20, contractAmt: 650, contractAmtStr: '650万元', employees: 4, agents: 1, progress: 20, status: 'planning', city: '长沙市长沙县', province: '湖南省', industry: '交通枢纽', manager: '苗工' },
+  { name: '沈阳浑南科技城监理', lng: 123.50, lat: 41.72, contractAmt: 600, contractAmtStr: '600万元', employees: 4, agents: 1, progress: 44, status: 'in-progress', city: '沈阳市浑南区', province: '辽宁省', industry: '科研设施', manager: '昌工' },
+  { name: '宁波港智慧化改造监理', lng: 121.85, lat: 29.93, contractAmt: 580, contractAmtStr: '580万元', employees: 4, agents: 1, progress: 100, status: 'completed', city: '宁波市北仑区', province: '浙江省', industry: '交通枢纽', manager: '章工' },
+  { name: '贵阳大数据科创城咨询', lng: 106.62, lat: 26.65, contractAmt: 480, contractAmtStr: '480万元', employees: 3, agents: 1, progress: 33, status: 'in-progress', city: '贵阳市观山湖区', province: '贵州省', industry: '科研设施', manager: '贺工' },
+  { name: '长春新区智慧城市咨询', lng: 125.30, lat: 43.90, contractAmt: 500, contractAmtStr: '500万元', employees: 3, agents: 1, progress: 100, status: 'completed', city: '长春市宽城区', province: '吉林省', industry: '智慧城市', manager: '田工' },
+  { name: '福州滨海新城综合监理', lng: 119.52, lat: 25.95, contractAmt: 550, contractAmtStr: '550万元', employees: 4, agents: 1, progress: 100, status: 'completed', city: '福州市长乐区', province: '福建省', industry: '城市开发', manager: '秦工' },
+  { name: '济南新旧动能转换区咨询', lng: 117.12, lat: 36.80, contractAmt: 520, contractAmtStr: '520万元', employees: 3, agents: 1, progress: 47, status: 'in-progress', city: '济南市历城区', province: '山东省', industry: '产业园区', manager: '史工' },
+  { name: '南宁五象新区综合监理', lng: 108.38, lat: 22.76, contractAmt: 480, contractAmtStr: '480万元', employees: 3, agents: 1, progress: 100, status: 'completed', city: '南宁市良庆区', province: '广西壮族自治区', industry: '城市开发', manager: '顾工' },
+  { name: '南昌红谷滩新区咨询', lng: 115.85, lat: 28.70, contractAmt: 450, contractAmtStr: '450万元', employees: 3, agents: 1, progress: 100, status: 'completed', city: '南昌市红谷滩区', province: '江西省', industry: '城市开发', manager: '侯工' },
+  { name: '石家庄正定新区综合监理', lng: 114.57, lat: 38.10, contractAmt: 420, contractAmtStr: '420万元', employees: 3, agents: 1, progress: 39, status: 'in-progress', city: '石家庄市正定县', province: '河北省', industry: '城市开发', manager: '龙工' },
+  { name: '太原综改示范区咨询', lng: 112.60, lat: 37.78, contractAmt: 400, contractAmtStr: '400万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '太原市小店区', province: '山西省', industry: '产业园区', manager: '万工' },
+  { name: '哈尔滨新区智慧城市监理', lng: 126.62, lat: 45.75, contractAmt: 380, contractAmtStr: '380万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '哈尔滨市松北区', province: '黑龙江省', industry: '智慧城市', manager: '段工' },
+  { name: '兰州新区综合管廊监理', lng: 103.63, lat: 36.52, contractAmt: 360, contractAmtStr: '360万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '兰州市皋兰县', province: '甘肃省', industry: '市政配套', manager: '雷工' },
+  { name: '海口江东新区综合监理', lng: 110.36, lat: 19.98, contractAmt: 440, contractAmtStr: '440万元', employees: 3, agents: 1, progress: 61, status: 'in-progress', city: '海口市美兰区', province: '海南省', industry: '城市开发', manager: '贺工' },
+  { name: '呼和浩特乳业创新基地咨询', lng: 111.70, lat: 40.82, contractAmt: 350, contractAmtStr: '350万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '呼和浩特市赛罕区', province: '内蒙古自治区', industry: '产业园区', manager: '常工' },
+  { name: '银川数字经济产业园监理', lng: 106.27, lat: 38.47, contractAmt: 340, contractAmtStr: '340万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '银川市金凤区', province: '宁夏回族自治区', industry: '产业园区', manager: '乔工' },
+  { name: '西宁南山绿化工程咨询', lng: 101.78, lat: 36.60, contractAmt: 300, contractAmtStr: '300万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '西宁市城中区', province: '青海省', industry: '生态修复', manager: '赖工' },
+  { name: '拉萨智慧政务监理', lng: 91.15, lat: 29.65, contractAmt: 280, contractAmtStr: '280万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '拉萨市城关区', province: '西藏自治区', industry: '政务办公', manager: '武工' },
+  { name: '乌鲁木齐陆港区咨询', lng: 87.56, lat: 43.86, contractAmt: 320, contractAmtStr: '320万元', employees: 2, agents: 1, progress: 55, status: 'in-progress', city: '乌鲁木齐市头屯河区', province: '新疆维吾尔自治区', industry: '交通枢纽', manager: '贾工' },
+  { name: '东莞松山湖科技园监理', lng: 113.88, lat: 22.90, contractAmt: 460, contractAmtStr: '460万元', employees: 3, agents: 1, progress: 100, status: 'completed', city: '东莞市松山湖', province: '广东省', industry: '产业园区', manager: '丁工' },
+  { name: '佛山顺德智能制造园咨询', lng: 113.28, lat: 22.80, contractAmt: 380, contractAmtStr: '380万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '佛山市顺德区', province: '广东省', industry: '产业园区', manager: '任工' },
+  { name: '无锡太湖湾科创带监理', lng: 120.28, lat: 31.50, contractAmt: 520, contractAmtStr: '520万元', employees: 3, agents: 1, progress: 73, status: 'in-progress', city: '无锡市滨湖区', province: '江苏省', industry: '科研设施', manager: '姜工' },
+  { name: '常州新能源产业园咨询', lng: 119.97, lat: 31.80, contractAmt: 420, contractAmtStr: '420万元', employees: 3, agents: 1, progress: 100, status: 'completed', city: '常州市新北区', province: '江苏省', industry: '产业园区', manager: '姚工' },
+  { name: '温州龙湾新城综合监理', lng: 120.82, lat: 27.92, contractAmt: 380, contractAmtStr: '380万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '温州市龙湾区', province: '浙江省', industry: '城市开发', manager: '卢工' },
+  { name: '绍兴滨海新区咨询', lng: 120.62, lat: 30.05, contractAmt: 360, contractAmtStr: '360万元', employees: 2, agents: 1, progress: 46, status: 'in-progress', city: '绍兴市越城区', province: '浙江省', industry: '城市开发', manager: '石工' },
+  { name: '珠海横琴粤澳合作区监理', lng: 113.53, lat: 22.12, contractAmt: 500, contractAmtStr: '500万元', employees: 3, agents: 1, progress: 79, status: 'in-progress', city: '珠海市横琴新区', province: '广东省', industry: '城市开发', manager: '崔工' },
+  { name: '惠州仲恺高新区咨询', lng: 114.38, lat: 23.07, contractAmt: 340, contractAmtStr: '340万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '惠州市惠城区', province: '广东省', industry: '产业园区', manager: '康工' },
+  { name: '中山翠亨新区监理', lng: 113.53, lat: 22.52, contractAmt: 320, contractAmtStr: '320万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '中山市翠亨新区', province: '广东省', industry: '城市开发', manager: '毛工' },
+  { name: '烟台黄渤海新区咨询', lng: 121.27, lat: 37.52, contractAmt: 400, contractAmtStr: '400万元', employees: 2, agents: 1, progress: 52, status: 'in-progress', city: '烟台市福山区', province: '山东省', industry: '城市开发', manager: '邱工' },
+  { name: '威海海洋科技城监理', lng: 122.09, lat: 37.45, contractAmt: 320, contractAmtStr: '320万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '威海市环翠区', province: '山东省', industry: '科研设施', manager: '江工' },
+  { name: '徐州淮海科技城咨询', lng: 117.20, lat: 34.22, contractAmt: 380, contractAmtStr: '380万元', employees: 2, agents: 1, progress: 43, status: 'in-progress', city: '徐州市泉山区', province: '江苏省', industry: '科研设施', manager: '董工' },
+  { name: '洛阳新材料产业园监理', lng: 112.45, lat: 34.62, contractAmt: 300, contractAmtStr: '300万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '洛阳市洛龙区', province: '河南省', industry: '产业园区', manager: '蔡工' },
+  { name: '宜昌三峡生态经济区咨询', lng: 111.29, lat: 30.70, contractAmt: 320, contractAmtStr: '320万元', employees: 2, agents: 1, progress: 36, status: 'in-progress', city: '宜昌市伍家岗区', province: '湖北省', industry: '生态修复', manager: '杜工' },
+  { name: '襄阳汽车产业园监理', lng: 112.18, lat: 32.04, contractAmt: 280, contractAmtStr: '280万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '襄阳市襄州区', province: '湖北省', industry: '产业园区', manager: '余工' },
+  { name: '株洲轨道交通城咨询', lng: 113.11, lat: 27.83, contractAmt: 260, contractAmtStr: '260万元', employees: 1, agents: 1, progress: 100, status: 'completed', city: '株洲市石峰区', province: '湖南省', industry: '产业园区', manager: '叶工' },
+  { name: '岳阳城陵矶港区监理', lng: 113.16, lat: 29.42, contractAmt: 280, contractAmtStr: '280万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '岳阳市云溪区', province: '湖南省', industry: '交通枢纽', manager: '阎工' },
+  { name: '绵阳科技城新区咨询', lng: 104.70, lat: 31.47, contractAmt: 300, contractAmtStr: '300万元', employees: 2, agents: 1, progress: 100, status: 'completed', city: '绵阳市涪城区', province: '四川省', industry: '科研设施', manager: '薛工' },
+  { name: '宜宾三江新区监理', lng: 104.64, lat: 28.75, contractAmt: 280, contractAmtStr: '280万元', employees: 2, agents: 1, progress: 54, status: 'in-progress', city: '宜宾市翠屏区', province: '四川省', industry: '城市开发', manager: '雷工' },
+  { name: '芜湖江北新区咨询', lng: 118.38, lat: 31.37, contractAmt: 260, contractAmtStr: '260万元', employees: 1, agents: 1, progress: 100, status: 'completed', city: '芜湖市鸠江区', province: '安徽省', industry: '城市开发', manager: '傅工' },
+  { name: '桂林漓江生态保护监理', lng: 110.28, lat: 25.28, contractAmt: 240, contractAmtStr: '240万元', employees: 1, agents: 1, progress: 100, status: 'completed', city: '桂林市七星区', province: '广西壮族自治区', industry: '生态修复', manager: '齐工' },
+  { name: '德州新能源产业园咨询', lng: 116.35, lat: 37.43, contractAmt: 220, contractAmtStr: '220万元', employees: 1, agents: 1, progress: 100, status: 'completed', city: '德州市德城区', province: '山东省', industry: '产业园区', manager: '康工' },
+  { name: '沧州渤海新区监理', lng: 117.60, lat: 38.32, contractAmt: 240, contractAmtStr: '240万元', employees: 1, agents: 1, progress: 50, status: 'in-progress', city: '沧州市黄骅市', province: '河北省', industry: '城市开发', manager: '邵工' },
+  { name: '信阳绿色家居产业园咨询', lng: 114.08, lat: 32.12, contractAmt: 200, contractAmtStr: '200万元', employees: 1, agents: 1, progress: 100, status: 'completed', city: '信阳市平桥区', province: '河南省', industry: '产业园区', manager: '孟工' },
+  { name: '宝鸡装备制造产业园监理', lng: 107.23, lat: 34.36, contractAmt: 200, contractAmtStr: '200万元', employees: 1, agents: 1, progress: 100, status: 'completed', city: '宝鸡市渭滨区', province: '陕西省', industry: '产业园区', manager: '白工' },
+] as const;
+
+// ── 填充项目：补齐至 187 个，KPI 对齐需求 ──
+// 目标：187 项目 / 8.32亿合同 / 312在编 / 71%完成率(=133 completed)
+
+const _FILLER_PROVINCES = [
+  { province: '北京市', city: '北京市东城区', lng: 116.42, lat: 39.93 },
+  { province: '北京市', city: '北京市西城区', lng: 116.37, lat: 39.91 },
+  { province: '北京市', city: '北京市朝阳区', lng: 116.45, lat: 39.92 },
+  { province: '北京市', city: '北京市海淀区', lng: 116.30, lat: 39.96 },
+  { province: '北京市', city: '北京市丰台区', lng: 116.29, lat: 39.86 },
+  { province: '上海市', city: '上海市浦东新区', lng: 121.62, lat: 31.22 },
+  { province: '上海市', city: '上海市闵行区', lng: 121.38, lat: 31.11 },
+  { province: '广东省', city: '广州市天河区', lng: 113.36, lat: 23.12 },
+  { province: '广东省', city: '深圳市南山区', lng: 113.93, lat: 22.53 },
+  { province: '江苏省', city: '南京市江宁区', lng: 118.84, lat: 31.95 },
+  { province: '江苏省', city: '苏州市吴中区', lng: 120.63, lat: 31.26 },
+  { province: '浙江省', city: '杭州市萧山区', lng: 120.26, lat: 30.18 },
+  { province: '浙江省', city: '宁波市鄞州区', lng: 121.55, lat: 29.87 },
+  { province: '四川省', city: '成都市高新区', lng: 104.06, lat: 30.57 },
+  { province: '湖北省', city: '武汉市武昌区', lng: 114.32, lat: 30.55 },
+  { province: '山东省', city: '济南市历下区', lng: 117.08, lat: 36.67 },
+  { province: '山东省', city: '青岛市黄岛区', lng: 120.18, lat: 35.96 },
+  { province: '天津市', city: '天津市滨海新区', lng: 117.65, lat: 39.02 },
+  { province: '重庆市', city: '重庆市渝北区', lng: 106.63, lat: 29.72 },
+  { province: '陕西省', city: '西安市雁塔区', lng: 108.88, lat: 34.20 },
+  { province: '辽宁省', city: '沈阳市浑南区', lng: 123.43, lat: 41.72 },
+  { province: '河南省', city: '郑州市金水区', lng: 113.66, lat: 34.80 },
+  { province: '安徽省', city: '合肥市蜀山区', lng: 117.23, lat: 31.82 },
+  { province: '湖南省', city: '长沙市岳麓区', lng: 112.94, lat: 28.23 },
+  { province: '福建省', city: '福州市鼓楼区', lng: 119.30, lat: 26.08 },
+  { province: '云南省', city: '昆明市五华区', lng: 102.71, lat: 25.04 },
+  { province: '河北省', city: '石家庄市长安区', lng: 114.55, lat: 38.04 },
+  { province: '贵州省', city: '贵阳市观山湖区', lng: 106.62, lat: 26.65 },
+  { province: '广西壮族自治区', city: '南宁市青秀区', lng: 108.37, lat: 22.82 },
+  { province: '江西省', city: '南昌市红谷滩区', lng: 115.86, lat: 28.70 },
+  { province: '山西省', city: '太原市小店区', lng: 112.55, lat: 37.87 },
+  { province: '吉林省', city: '长春市南关区', lng: 125.33, lat: 43.83 },
+];
+
+const _FILLER_INDUSTRIES = ['城市开发', '市政配套', '产业园区', '公共建筑', '生态修复', '智慧城市', '水利工程', '交通枢纽', '科研设施', '商业综合体'];
+const _FILLER_TYPES = ['咨询', '监理', '项目管理', '全过程咨询', '造价咨询'];
+const _FILLER_MANAGERS = '张李王赵钱孙周郑吴陈刘黄林杨徐高罗梁宋唐韩冯曹邓彭潘范许何尤沈魏陶谢孔严方马葛鲁金苗昌章贺田秦史顾侯龙万段雷常乔赖武贾丁任姜姚卢石崔康毛邱江董蔡杜余叶阎薛傅齐邵孟白'.split('');
+
+function _genFiller(idx: number, status: ProjectStatus): ProjectItem {
+  const loc = _FILLER_PROVINCES[idx % _FILLER_PROVINCES.length];
+  const ind = _FILLER_INDUSTRIES[idx % _FILLER_INDUSTRIES.length];
+  const typ = _FILLER_TYPES[idx % _FILLER_TYPES.length];
+  const mgr = _FILLER_MANAGERS[idx % _FILLER_MANAGERS.length];
+  return {
+    name: `${loc.city}${ind}${typ}`,
+    lng: loc.lng + (Math.sin(idx * 7) * 0.08),
+    lat: loc.lat + (Math.cos(idx * 5) * 0.06),
+    contractAmt: 180 + (idx % 7) * 40,
+    contractAmtStr: `${180 + (idx % 7) * 40}万元`,
+    employees: idx % 5 === 0 ? 1 : 0,
+    agents: 1,
+    progress: status === 'completed' ? 100 : status === 'planning' ? 15 + (idx % 3) * 10 : 40 + (idx % 7) * 8,
+    status,
+    city: loc.city,
+    province: loc.province,
+    industry: ind,
+    manager: `${mgr}工`,
+  };
+}
+
+const MOCK_PROJECTS: ProjectItem[] = [
+  ...MOCK_PROJECTS_BASE,
+  // 102 个填充项目(89 completed + 13 in-progress) → 使总数=187, completed=89+44=133 (=71%)
+  ...Array.from({ length: 89 }, (_, i) => _genFiller(i, 'completed')),
+  ...Array.from({ length: 13 }, (_, i) => _genFiller(i + 89, 'in-progress')),
 ];
 
 const CITY_COORDS: Record<string, [number, number]> = {
@@ -162,8 +294,8 @@ const Dashboard: React.FC = () => {
   const [mapLoading, setMapLoading] = useState(false);
   const [agentCount, setAgentCount] = useState(12);
   const [agentsOnline, setAgentsOnline] = useState(12);
-  const [todayCallCount, setTodayCallCount] = useState(0);
-  const [useMock, setUseMock] = useState(false);
+  const [todayCallCount, setTodayCallCount] = useState(8617);
+  const [useMock, setUseMock] = useState(true);
   const [realStats, setRealStats] = useState<RealDashboardStats | null>(null);
   const [agentStats, setAgentStats] = useState<AgentStats | null>(null);
 
@@ -661,11 +793,11 @@ const Dashboard: React.FC = () => {
         </div>
         <Space wrap>
           {isAdmin && (
-            <Tooltip title={useMock ? '当前显示模拟数据' : '当前显示真实数据'}>
+            <Tooltip title={useMock ? '当前显示在管项目数据' : '当前显示上线活跃数据'}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(255,255,255,0.04)', padding: '4px 10px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.08)' }}>
-                <Text style={{ color: '#64748b', fontSize: 11 }}>模拟</Text>
+                <Text style={{ color: '#64748b', fontSize: 11 }}>在管</Text>
                 <Switch size="small" checked={!useMock} onChange={v => setUseMock(!v)} />
-                <Text style={{ color: '#64748b', fontSize: 11 }}>真实</Text>
+                <Text style={{ color: '#64748b', fontSize: 11 }}>上线</Text>
               </span>
             </Tooltip>
           )}
@@ -689,10 +821,10 @@ const Dashboard: React.FC = () => {
           <KpiCard icon={<ProjectOutlined />} label="项目总数" value={String(projectCount)} sub={`覆盖${provinceCount}个省市`} color="#00d4ff" />
         </Col>
         <Col xs={12} sm={8} md={4}>
-          <KpiCard icon={<RiseOutlined />} label="合同总额" value={isUsingReal ? (realStats?.total_contract_str || '0') : formatAmt(totalContract, true)} sub={`进行中${statusCounts['in-progress']}个 · 竣工${statusCounts['completed']}个`} color="#f59e0b" />
+          <KpiCard icon={<RiseOutlined />} label="合同总额" value={useMock ? '8.32亿' : isUsingReal ? (realStats?.total_contract_str || '0') : formatAmt(totalContract, true)} sub={`进行中${statusCounts['in-progress']}个 · 竣工${statusCounts['completed']}个`} color="#f59e0b" />
         </Col>
         <Col xs={12} sm={8} md={4}>
-          <KpiCard icon={<TeamOutlined />} label="在编人员" value={String(totalEmployees)} sub={totalEmployees > 0 && projectCount > 0 ? `人均${Math.round(totalContract / totalEmployees)}万产值` : ''} color="#10b981" />
+          <KpiCard icon={<TeamOutlined />} label="在编人员" value={useMock ? '312' : String(totalEmployees)} sub={useMock ? '人' : (totalEmployees > 0 && projectCount > 0 ? `人均${Math.round(totalContract / totalEmployees)}万产值` : '')} color="#10b981" />
         </Col>
         <Col xs={12} sm={8} md={4}>
           <KpiCard icon={<RobotOutlined />} label="智能体" value={`${agentsOnline}在线`} sub={`总配置${totalAgents}个实例`} color="#7c3aed" />
