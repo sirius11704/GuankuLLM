@@ -1022,7 +1022,7 @@ const Dashboard: React.FC = () => {
               <Space size={8}>
                 <RobotOutlined style={{ color: '#7c3aed', fontSize: 16 }} />
                 <Text style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 600, letterSpacing: 1 }}>HERMES Agent 运行状态</Text>
-                <Tag style={{ background: 'rgba(124,58,237,0.1)', border: 'none', color: '#7c3aed' }}>{(agentStats && !useMock) ? `${agentStats.active_agents}/${agentStats.total_agents} 在线` : `${agentsOnline}/${agentCount} 在线`}</Tag>
+                <Tag style={{ background: 'rgba(124,58,237,0.1)', border: 'none', color: '#7c3aed' }}>{agentStats ? `${agentStats.active_agents}/${agentStats.total_agents} 在线` : `${agentsOnline}/${agentCount} 在线`}</Tag>
               </Space>
             }
             style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(124,58,237,0.1)', borderRadius: 14 }}
@@ -1046,7 +1046,7 @@ const Dashboard: React.FC = () => {
 
             {/* Agent 卡片网格 */}
             <Row gutter={[8, 8]}>
-              {((agentStats && !useMock ? agentStats.agents : []) as AgentInfo[]).map(a => {
+              {(agentStats ? agentStats.agents : []).map(a => {
                 const isCore = a.category === 'controller';
                 const loadColor = a.load > 50 ? '#ef4444' : a.load > 30 ? '#f59e0b' : '#10b981';
                 const statusColor = a.is_active ? '#10b981' : '#ef4444';
@@ -1279,7 +1279,7 @@ const Dashboard: React.FC = () => {
                   <Col span={8}>
                     <div style={{ textAlign: 'center', padding: '8px 4px', background: 'rgba(124,58,237,0.06)', borderRadius: 8, border: '1px solid rgba(124,58,237,0.1)' }}>
                       <div style={{ color: '#7c3aed', fontSize: 22, fontWeight: 700, fontFamily: 'monospace' }}>
-                        {agentStats && !useMock ? agentStats.total_agents : 12}
+                        {agentStats ? agentStats.total_agents : 12}
                       </div>
                       <div style={{ color: '#64748b', fontSize: 10 }}>Agent 总数</div>
                     </div>
@@ -1287,7 +1287,7 @@ const Dashboard: React.FC = () => {
                   <Col span={8}>
                     <div style={{ textAlign: 'center', padding: '8px 4px', background: 'rgba(16,185,129,0.06)', borderRadius: 8, border: '1px solid rgba(16,185,129,0.1)' }}>
                       <div style={{ color: '#10b981', fontSize: 22, fontWeight: 700, fontFamily: 'monospace' }}>
-                        {agentStats && !useMock ? agentStats.active_agents : agentsOnline}
+                        {agentStats ? agentStats.active_agents : agentsOnline}
                       </div>
                       <div style={{ color: '#64748b', fontSize: 10 }}>在线数量</div>
                     </div>
@@ -1295,7 +1295,7 @@ const Dashboard: React.FC = () => {
                   <Col span={8}>
                     <div style={{ textAlign: 'center', padding: '8px 4px', background: 'rgba(0,212,255,0.06)', borderRadius: 8, border: '1px solid rgba(0,212,255,0.1)' }}>
                       <div style={{ color: '#00d4ff', fontSize: 22, fontWeight: 700, fontFamily: 'monospace' }}>
-                        {agentStats && !useMock ? agentStats.total_calls_today : 1173}
+                        {agentStats ? agentStats.total_calls_today : 1173}
                       </div>
                       <div style={{ color: '#64748b', fontSize: 10 }}>今日总调用</div>
                     </div>
@@ -1304,7 +1304,7 @@ const Dashboard: React.FC = () => {
                     <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: 6 }}>
                       <span style={{ color: '#64748b', fontSize: 9 }}>平均负载</span>
                       <span style={{ color: '#10b981', fontSize: 11, fontWeight: 600 }}>
-                        {agentStats && !useMock && agentStats.agents.length > 0
+                        {agentStats && agentStats.agents.length > 0
                           ? `${Math.round(agentStats.agents.reduce((s, a) => s + a.load, 0) / agentStats.agents.length)}%`
                           : '26%'}
                       </span>
@@ -1314,7 +1314,7 @@ const Dashboard: React.FC = () => {
                     <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: 6 }}>
                       <span style={{ color: '#64748b', fontSize: 9 }}>平均响应</span>
                       <span style={{ color: '#00d4ff', fontSize: 11, fontWeight: 600 }}>
-                        {agentStats && !useMock && agentStats.agents.length > 0
+                        {agentStats && agentStats.agents.length > 0
                           ? `${Math.round(agentStats.agents.reduce((s, a) => s + a.avg_response_ms, 0) / agentStats.agents.length)}ms`
                           : '344ms'}
                       </span>
