@@ -51,3 +51,9 @@ from .feishu_report import (
     FeishuReportScheduleRead,
     FeishuReportScheduleUpdate,
 )
+from .feishu_push import (
+    FeishuPushSubscription,
+    PushSubscriptionCreate,
+    PushSubscriptionRead,
+    PushSubscriptionUpdate,
+)

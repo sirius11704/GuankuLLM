@@ -8,7 +8,7 @@ import time
 from app.core.config import settings
 from app.core.request_context import set_request_user_id
 from app.database import create_db_and_tables
-from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents, generated_files, wecom, wecom_binding, hermes_persona, hermes_control, schedules, personnel, file_tasks, feishu, feishu_reports
+from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents, generated_files, wecom, wecom_binding, hermes_persona, hermes_control, schedules, personnel, file_tasks, feishu, feishu_reports, feishu_push
 from app.models.system import AccessLog
 from jose import jwt, JWTError
 from app.core import security
@@ -265,3 +265,4 @@ app.include_router(personnel.router, prefix=f"{settings.API_V1_STR}/personnel", 
 app.include_router(file_tasks.router, prefix=f"{settings.API_V1_STR}/file-tasks", tags=["file-tasks"])
 app.include_router(feishu.router, prefix=f"{settings.API_V1_STR}/feishu", tags=["feishu"])
 app.include_router(feishu_reports.router, prefix=f"{settings.API_V1_STR}/feishu/reports", tags=["feishu-reports"])
+app.include_router(feishu_push.router, prefix=f"{settings.API_V1_STR}/feishu/push", tags=["feishu-push"])
