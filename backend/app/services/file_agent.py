@@ -11,20 +11,25 @@ import os
 from datetime import datetime
 from typing import Optional
 
+from sqlmodel import Session
+
 from app.core.config import settings
+from app.models.user import User
 from app.services import lobster_client
 
 logger = logging.getLogger(__name__)
 
 FILE_AGENT_NAME = "file_formatter"
-SUGGEST_TIMEOUT = 60.0
-GENERATE_TIMEOUT = 120.0
+SUGGEST_TIMEOUT = 120.0   # 格式建议：120s（需调用LLM生成JSON规范）
+GENERATE_TIMEOUT = 300.0  # 文件生成：300s（需编写+执行Python代码生成docx/xlsx/ppt）
 
 
 def suggest_format(
     name: str,
     file_type: str,
     scenario_description: str = "",
+    current_user: Optional[User] = None,
+    session: Optional[Session] = None,
 ) -> dict:
     """
     调用 Hermes file_formatter Agent 获取格式建议。
@@ -33,6 +38,8 @@ def suggest_format(
         name: 格式名称，如"工程建设可行性研究报告格式"
         file_type: 文件类型 "docx" | "ppt"
         scenario_description: 适用场景描述
+        current_user: 当前用户（用于 token 记录）
+        session: 数据库会话（用于 token 记录）
 
     Returns:
         完整格式规范 JSON dict
@@ -96,6 +103,9 @@ def suggest_format(
             system_prompt=system_prompt,
             agent_name=FILE_AGENT_NAME,
             timeout=SUGGEST_TIMEOUT,
+            current_user=current_user,
+            session=session,
+            usage_description=f"Hermes 格式建议 - {name}",
         )
         return result_json
     except Exception as e:
@@ -109,6 +119,8 @@ def generate_file(
     format_config: Optional[dict] = None,
     output_filename: Optional[str] = None,
     user_id: Optional[int] = None,
+    current_user: Optional[User] = None,
+    session: Optional[Session] = None,
 ) -> str:
     """
     调用 Hermes file_formatter Agent 生成格式化文件。
@@ -119,6 +131,8 @@ def generate_file(
         format_config: 格式配置 JSON（docx/ppt 需要，xlsx 可选）
         output_filename: 输出文件名（不含扩展名），为 None 时自动生成
         user_id: 用户 ID，用于确定存储子目录
+        current_user: 当前用户（用于 token 记录）
+        session: 数据库会话（用于 token 记录）
 
     Returns:
         生成文件的绝对路径
@@ -199,6 +213,9 @@ def generate_file(
             system_prompt=system_prompt,
             agent_name=FILE_AGENT_NAME,
             timeout=GENERATE_TIMEOUT,
+            current_user=current_user,
+            session=session,
+            usage_description=f"Hermes 文件生成 - {file_type}",
         )
 
         # 验证文件是否已写入

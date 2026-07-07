@@ -15,10 +15,10 @@ if not exist ".venv" (
 )
 
 echo [1/2] Starting Backend Service...
-start "GuankuLLM Backend" cmd /k "call .venv\Scripts\activate && set PYTHONPATH=%CD%\backend && uvicorn app.main:app --reload --host 0.0.0.0 --port 8000"
+start "GuankuLLM Backend" "%~dp0start_backend.bat"
 
 echo [2/2] Starting Frontend Service...
-start "GuankuLLM Frontend" cmd /k "cd frontend && npm run dev"
+start "GuankuLLM Frontend" cmd /k "cd /d "%~dp0frontend" && npm run dev"
 
 echo.
 echo ==========================================

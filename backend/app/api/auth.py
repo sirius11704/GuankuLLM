@@ -10,11 +10,7 @@ from app.models.user import User
 from pydantic import BaseModel
 
 class Token(BaseModel):
-    access_token: str
-    token_type: str
-    user_id: int
-    role: str
-    full_name: str
+    access_token: str; token_type: str; user_id: int; role: str; full_name: str; notes: str = ""
 
 router = APIRouter()
 
@@ -59,5 +55,6 @@ def login_access_token(
         "token_type": "bearer",
         "user_id": user.id,
         "role": user.role,
-        "full_name": user.full_name
+        "full_name": user.full_name,
+        "notes": user.notes or "",
     }

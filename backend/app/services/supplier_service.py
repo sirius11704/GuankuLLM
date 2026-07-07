@@ -47,6 +47,7 @@ def enrich_supplier_info(
             current_user=current_user,
             session=session,
             usage_description="供应商信息补全",
+            lobster_agent="resource_advisor",
         )
         if not data:
             return {}

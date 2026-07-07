@@ -16,7 +16,7 @@ from app.models.risk import RiskRecord
 from app.models.knowledge import KnowledgeItem
 from app.models.editor import EditorDocument
 from app.models.user import User
-from app.services.generated_file_service import GeneratedFileService
+
 
 def call_llm_text(
     prompt: str,
@@ -42,17 +42,7 @@ def call_llm_text(
             content = content.split("```markdown")[1].split("```")[0]
         elif "```" in content:
             content = content.replace("```", "")
-        content = content.strip()
-        try:
-            GeneratedFileService.auto_save(
-                user_id=current_user.id if current_user else 1,
-                title=usage_description,
-                content_text=content,
-                source_module="editor",
-            )
-        except Exception:
-            pass
-        return content
+        return content.strip()
     except Exception as e:
         print(f"LLM Error: {e}")
         return "AI 服务暂时不可用，请稍后再试。"

@@ -3,9 +3,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, File, UploadFile, 
 from sqlmodel import Session, select
 from app.database import get_session
 from app.models.knowledge import KnowledgeItem, KnowledgeItemCreate, KnowledgeItemRead, KnowledgeItemReadSummary
+from app.models.skill import DistilledSkill, SkillCreate, SkillRead, SkillUpdate
 from app.models.project import Project, Task, WorkLog
 from app.models.supplier import Supplier
-from app.services.knowledge_service import analyze_requirements, query_policy, query_project_data, analyze_uploaded_document
+from app.services.knowledge_service import analyze_requirements, query_policy, query_project_data, analyze_and_split_document, STANDARD_TAGS, CATEGORY_PRIORITY
 from app.services.token_usage_service import build_token_usage_summary
 from app.services.document_parser import extract_text_from_file
 import shutil
@@ -95,7 +96,7 @@ def merge_knowledge(
     只返回合并后的文本内容。
     """
     
-    merged_content = call_llm_text(prompt, system_prompt)
+    merged_content = call_llm_text(prompt, system_prompt, lobster_agent="knowledge_consultant")
     return {"merged_content": merged_content}
 
 class ManualEntryCreate(BaseModel):
@@ -122,7 +123,7 @@ def create_manual_entry(
         "category": "Experience"
     }}
     """
-    meta = call_llm_json(prompt, system_prompt) or {"summary": "无摘要", "tags": [], "category": "Experience"}
+    meta = call_llm_json(prompt, system_prompt, lobster_agent="knowledge_consultant") or {"summary": "无摘要", "tags": [], "category": "Experience"}
     
     db_item = KnowledgeItem(
         title=entry.title,
@@ -540,7 +541,7 @@ from app.core.config import settings
 UPLOAD_DIR = settings.UPLOADS_DIR
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-@router.post("/upload", response_model=KnowledgeItemRead)
+@router.post("/upload")
 def upload_file(
     file: UploadFile = File(...),
     session: Session = Depends(get_session),
@@ -585,57 +586,44 @@ def upload_file(
             "meta_info": {}
         }
     else:
-        # 2. Analyze with AI
-        print(f"Analyzing document with AI: {file.filename}", flush=True)
+        # 2. V2: Hermes 拆分为多个知识点
+        print(f"V2 Splitting document with AI: {file.filename}", flush=True)
         try:
-            # Fetch all project names for fuzzy matching by LLM
             all_projects = session.exec(select(Project)).all()
             project_names = [p.name for p in all_projects]
-            
-            # Temporary: Set a hard timeout or use a fallback if it takes too long
-            # For debugging, let's wrap this in a broad try/except
-            analysis_result = analyze_uploaded_document(file.filename, parsed_text, existing_projects=project_names)
+            knowledge_items = analyze_and_split_document(file.filename, parsed_text, existing_projects=project_names)
         except Exception as e:
-            print(f"AI Analysis Failed: {e}", flush=True)
-            analysis_result = {
-                "category": "Other",
-                "title": file.filename,
-                "summary": "AI智能分析暂时不可用（超时或错误）",
-                "tags": [],
-                "project_name": None,
-                "meta_info": {}
-            }
-    
-    print(f"Analysis result: {analysis_result}", flush=True)
+            print(f"AI Split Failed: {e}", flush=True)
+            knowledge_items = [{"title": file.filename, "summary": "分析失败", "tags": ["咨询服务"], "category": "通用文件", "project_name": None}]
 
-    # 3. Match Project if detected
-    project_id = None
-    if analysis_result.get("project_name"):
-        detected_name = analysis_result["project_name"]
-        # Try exact match first
-        proj = session.exec(select(Project).where(Project.name == detected_name)).first()
-        if proj:
-            project_id = proj.id
-        else:
-            # Try fuzzy match if needed (optional)
-            pass
+    print(f"Split into {len(knowledge_items)} items", flush=True)
 
-    # Create DB Entry
-    db_item = KnowledgeItem(
-        title=analysis_result.get("title", file.filename),
-        category=analysis_result.get("category", "Other"),
-        content_summary=analysis_result.get("summary", "No summary"),
-        file_path=file_location,
-        tags=",".join(analysis_result.get("tags", [])),
-        parsed_content=parsed_text,
-        project_id=project_id
-    )
-    
-    session.add(db_item)
-    session.commit()
-    session.refresh(db_item)
-    
-    return db_item
+    # 逐条写入知识库
+    created = []
+    for idx, ki in enumerate(knowledge_items):
+        project_id = None
+        if ki.get("project_name"):
+            detected_name = ki["project_name"]
+            proj = session.exec(select(Project).where(Project.name == detected_name)).first()
+            if proj:
+                project_id = proj.id
+
+        tags_str = ",".join(ki.get("tags", []))
+        db_item = KnowledgeItem(
+            title=ki.get("title", file.filename),
+            category=ki.get("category", "通用文件"),
+            content_summary=ki.get("summary", ""),
+            file_path=file_location,
+            tags=tags_str,
+            parsed_content=parsed_text if idx == 0 else "",
+            project_id=project_id
+        )
+        session.add(db_item)
+        session.commit()
+        session.refresh(db_item)
+        created.append(db_item)
+
+    return {"split_count": len(created), "items": [{"id": c.id, "title": c.title, "tags": c.tags, "category": c.category} for c in created]}
 
 class KnowledgeItemUpdate(BaseModel):
     project_id: Optional[int] = None
@@ -801,59 +789,254 @@ def preview_knowledge_file(
     item = session.get(KnowledgeItem, item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
-        
+
+    parsed = item.parsed_content or ""
+
+    # 物理文件不存在时回退到 parsed_content
     if not os.path.exists(item.file_path):
-        raise HTTPException(status_code=404, detail="Physical file not found")
-    
+        return {"type": "text", "content": parsed, "fallback": True}
+
     ext = os.path.splitext(item.file_path)[1].lower()
-    
-    # PDF: Return direct file link (frontend uses iframe)
+
     if ext == '.pdf':
-        # Return a special JSON indicating it's a PDF and the URL to fetch it
-        return {
-            "type": "pdf",
-            "url": f"/api/v1/knowledge/file/{item_id}"
-        }
-    
-    # Word: Convert to HTML
+        return {"type": "pdf", "url": f"/api/v1/knowledge/file/{item_id}", "content": parsed}
     elif ext in ['.docx']:
         try:
             import mammoth
-            with open(item.file_path, "rb") as docx_file:
-                result = mammoth.convert_to_html(docx_file)
-                html = result.value
-                messages = result.messages # Any warnings
-                if messages:
-                    print(f"Mammoth warnings: {messages}")
-                return {
-                    "type": "html",
-                    "content": html
-                }
+            with open(item.file_path, "rb") as f:
+                result = mammoth.convert_to_html(f)
+            return {"type": "html", "content": result.value or parsed}
         except Exception as e:
-            import traceback
-            traceback.print_exc()
-            print(f"Mammoth conversion error: {e}")
-            return {"type": "error", "message": f"Word preview generation failed: {str(e)}"}
-            
-    # Legacy Word: Not supported by mammoth
+            print(f"Mammoth error: {e}")
+            return {"type": "text", "content": parsed}
     elif ext in ['.doc']:
-        return {
-            "type": "unsupported", 
-            "message": "暂不支持 .doc 格式在线预览，请下载后查看或转换为 .docx 格式上传。"
-        }
-
-            
-    # Text: Return content directly
+        return {"type": "text", "content": parsed}
     elif ext == '.txt':
         try:
             with open(item.file_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-            return {"type": "text", "content": content}
+                return {"type": "text", "content": f.read()}
         except:
-            return {"type": "error", "message": "Text reading failed"}
-            
+            return {"type": "text", "content": parsed}
     else:
-        return {"type": "unsupported", "message": f"Preview not supported for {ext} files"}
+        return {"type": "text", "content": parsed}
+
+
+@router.get("/stats")
+def get_knowledge_stats(session: Session = Depends(get_session)):
+    """知识库统计：总数、标签分布、热度加权蒸馏就绪状态"""
+    import math
+    all_items = session.exec(select(KnowledgeItem)).all()
+
+    cats: dict = {}
+    for item in all_items:
+        cats[item.category] = cats.get(item.category, 0) + 1
+
+    # 标签统计（热度加权：有效知识量 = Σ(1 + log₂(1 + call_count))）
+    tag_raw: dict[str, int] = {}
+    tag_effective: dict[str, float] = {}
+    for item in all_items:
+        tags = [t.strip() for t in (item.tags or "").split(",") if t.strip()]
+        weight = 1 + math.log2(1 + (item.call_count or 0))
+        for t in tags:
+            tag_raw[t] = tag_raw.get(t, 0) + 1
+            tag_effective[t] = tag_effective.get(t, 0) + weight
+
+    top = session.exec(select(KnowledgeItem).order_by(KnowledgeItem.call_count.desc()).limit(10)).all()
+
+    EFFECTIVE_THRESHOLD = 50
+    tag_distill = {}
+    for tag, raw in sorted(tag_raw.items(), key=lambda x: -tag_effective.get(x[0], 0)):
+        if raw >= 3:
+            eff = round(tag_effective[tag], 1)
+            tag_distill[tag] = {
+                "raw_count": raw,
+                "effective_count": eff,
+                "threshold": EFFECTIVE_THRESHOLD,
+                "ready": eff >= EFFECTIVE_THRESHOLD,
+                "progress": min(100, round(eff / EFFECTIVE_THRESHOLD * 100)),
+                "missing": max(0, round(EFFECTIVE_THRESHOLD - eff, 1)),
+                "avg_calls": round(sum(i.call_count for i in all_items if tag in (i.tags or "")) / max(raw, 1), 1),
+            }
+
+    return {
+        "total": len(all_items),
+        "category_counts": cats,
+        "tag_raw_counts": tag_raw,
+        "tag_distill": tag_distill,
+        "distill_threshold": EFFECTIVE_THRESHOLD,
+        "top_called": [{"id": i.id, "title": i.title, "category": i.category, "call_count": i.call_count, "tags": i.tags} for i in top],
+    }
+
+
+@router.post("/distill-tag")
+def distill_by_tag(
+    tag: str = Query(...),
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)),
+):
+    """按标签蒸馏：Hermes 对某标签下全部知识进行蒸馏"""
+    # 找到所有包含该标签的知识
+    all_items = session.exec(select(KnowledgeItem)).all()
+    tagged_items = []
+    for item in all_items:
+        tags = [t.strip() for t in (item.tags or "").split(",") if t.strip()]
+        if tag in tags:
+            tagged_items.append(item)
+
+    if len(tagged_items) < 50:
+        raise HTTPException(status_code=400, detail=f"标签「{tag}」仅有 {len(tagged_items)} 条知识，需 ≥50 条")
+
+    from app.services.project_service import call_llm_text, call_llm_json
+    excerpts = []
+    for item in tagged_items[:50]:
+        excerpts.append(f"- {item.title}: {(item.content_summary or '')[:200]}")
+    combined = "\n".join(excerpts)
+    total_calls = sum(i.call_count for i in tagged_items[:50])
+
+    prompt = f"""请将以下 {len(tagged_items)} 条知识蒸馏为一个 Hermes Skill。
+标签: {tag}
+知识总量: {len(tagged_items)} 条 | 总调用次数: {total_calls}
+知识摘要（前 50 条）:
+{combined[:12000]}
+请输出: Skill 名称(kebab-case), Skill 描述, 核心能力(5-8条), 使用场景(3-5个), 安装命令"""
+    try:
+        result = call_llm_text(prompt, system_prompt="你是 AI 系统工程专家。请用中文。", timeout=120.0,
+            current_user=current_user, session=session, usage_description=f"标签蒸馏: {tag}", lobster_agent="knowledge_consultant")
+
+        # Hermes 分析推荐 Agent 分配
+        rec_json = call_llm_json(f"Skill: {result[:3000]}\n\n推荐: assigned_agent(从 main/general_consulting/knowledge_consultant/document_writer/report_engine/project_planner/cost_analyst/risk_analysis/resource_advisor/log_manager/visual_designer/file_formatter 选), create_new(bool), new_name, reason(简短)",
+            "你是AI系统工程专家。输出纯JSON。", lobster_agent="knowledge_consultant") or {}
+        if not isinstance(rec_json, dict): rec_json = {}
+
+        skill = DistilledSkill(
+            name=f"skill-{tag}", description=f"从标签「{tag}」蒸馏 ({len(tagged_items)}条知识)",
+            tag=tag, content=result, status="draft",
+            suggested_agent=rec_json.get("assigned_agent", ""),
+            create_new_agent=rec_json.get("create_new", False),
+            hermes_recommendation=rec_json.get("reason", ""),
+        )
+        session.add(skill); session.commit(); session.refresh(skill)
+
+        return {"tag": tag, "item_count": len(tagged_items), "skill_id": skill.id,
+                "distilled_at": datetime.now().isoformat(), "content": result,
+                "suggested_agent": skill.suggested_agent, "hermes_recommendation": skill.hermes_recommendation}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"蒸馏失败: {str(e)}")
+
+
+@router.post("/reprocess-existing")
+def reprocess_existing_files(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)),
+):
+    """对现有知识库文件中 parsed_content 非空的条目，用 V2 逻辑重新拆解"""
+    items = session.exec(
+        select(KnowledgeItem).where(KnowledgeItem.parsed_content != None, KnowledgeItem.parsed_content != "")
+    ).all()
+    if not items:
+        return {"message": "没有可重新处理的知识条目"}
+
+    # 按 file_path 去重（同一文件的多条拆分不做重复处理）
+    processed_files = set()
+    to_reprocess = []
+    for item in items:
+        if item.file_path in processed_files: continue
+        if not item.parsed_content or len(item.parsed_content.strip()) < 100: continue
+        processed_files.add(item.file_path)
+        to_reprocess.append(item)
+
+    # 获取项目列表
+    all_projects = session.exec(select(Project)).all()
+    project_names = [p.name for p in all_projects]
+
+    total_created = 0
+    total_deleted = 0
+    for old_item in to_reprocess:
+        try:
+            # 用 V2 拆分
+            knowledge_items = analyze_and_split_document(old_item.title, old_item.parsed_content or "", existing_projects=project_names)
+            if len(knowledge_items) <= 1:
+                continue  # 单条不处理
+
+            # 删除该文件的所有旧条目
+            old_items = session.exec(select(KnowledgeItem).where(KnowledgeItem.file_path == old_item.file_path)).all()
+            for oi in old_items:
+                session.delete(oi)
+            session.commit()
+            total_deleted += len(old_items)
+
+            # 写入新的拆分条目
+            for ki in knowledge_items:
+                project_id = None
+                if ki.get("project_name"):
+                    detected_name = ki["project_name"]
+                    proj = session.exec(select(Project).where(Project.name == detected_name)).first()
+                    if proj: project_id = proj.id
+                db_item = KnowledgeItem(
+                    title=ki.get("title", old_item.title),
+                    category=ki.get("category", "通用文件"),
+                    content_summary=ki.get("summary", ""),
+                    file_path=old_item.file_path,
+                    tags=",".join(ki.get("tags", [])),
+                    parsed_content=old_item.parsed_content,
+                    project_id=project_id
+                )
+                session.add(db_item)
+                total_created += 1
+            session.commit()
+        except Exception as e:
+            print(f"Reprocess failed for {old_item.title}: {e}")
+            session.rollback()
+
+    return {"processed_files": len(processed_files), "total_deleted": total_deleted, "total_created": total_created, "message": f"重新拆解完成。删除了 {total_deleted} 条旧知识，创建了 {total_created} 条新知识。"}
+
+
+@router.post("/distill-category")
+def distill_category(
+    category: str = Query(...),
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)),
+):
+    """Hermes 对某分类下全部知识进行蒸馏，生成 Skill"""
+    items = session.exec(
+        select(KnowledgeItem).where(KnowledgeItem.category == category)
+    ).all()
+    if len(items) < 50:
+        raise HTTPException(status_code=400, detail=f"该分类仅有 {len(items)} 条知识，需 ≥50 条才能蒸馏")
+
+    from app.services.project_service import call_llm_text
+    excerpts = []
+    for item in items[:50]:
+        summary = item.content_summary or ""
+        excerpts.append(f"- {item.title}: {summary[:200]}")
+    combined = "\n".join(excerpts)
+    total_calls = sum(i.call_count for i in items[:50])
+
+    prompt = f"""请将以下 {len(items)} 条知识蒸馏为一个 Hermes Skill。
+
+分类: {category}
+知识总量: {len(items)} 条 | 总调用次数: {total_calls}
+
+## 知识摘要（前 50 条）
+{combined[:12000]}
+
+请输出:
+## Skill 名称 (kebab-case)
+## Skill 描述
+## 核心能力 (5-8条)
+## 使用场景 (3-5个)
+## 安装命令
+```
+hermes skills install <skill-name>
+```"""
+    try:
+        result = call_llm_text(prompt, system_prompt="你是 AI 系统工程专家。请用中文输出。", timeout=120.0,
+            current_user=current_user, session=session,
+            usage_description=f"分类蒸馏: {category}", lobster_agent="knowledge_consultant")
+        return {"category": category, "item_count": len(items), "distilled_at": datetime.now().isoformat(), "content": result}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"蒸馏失败: {str(e)}")
+
 
 @router.get("/{item_id}", response_model=KnowledgeItemRead)
 def get_knowledge_item(
@@ -895,6 +1078,57 @@ def search_knowledge(
     # Sorting
     if sort_by == "date":
         stmt = stmt.order_by(KnowledgeItem.upload_date.desc())
-    
+
     results = session.exec(stmt).all()
     return results
+
+
+# ─── Skill 管理 ───
+
+@router.get("/skills", response_model=List[SkillRead])
+def list_skills(session: Session = Depends(get_session)):
+    return session.exec(select(DistilledSkill).order_by(DistilledSkill.created_at.desc())).all()
+
+
+@router.get("/skills/{skill_id}", response_model=SkillRead)
+def get_skill(skill_id: int, session: Session = Depends(get_session)):
+    s = session.get(DistilledSkill, skill_id)
+    if not s: raise HTTPException(status_code=404, detail="Skill 不存在")
+    return s
+
+
+@router.patch("/skills/{skill_id}", response_model=SkillRead)
+def update_skill(skill_id: int, req: SkillUpdate, session: Session = Depends(get_session),
+                 current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER))):
+    s = session.get(DistilledSkill, skill_id)
+    if not s: raise HTTPException(status_code=404, detail="Skill 不存在")
+    for k, v in req.dict(exclude_unset=True).items(): setattr(s, k, v)
+    s.updated_at = datetime.now()
+    session.add(s); session.commit(); session.refresh(s)
+    return s
+
+
+@router.delete("/skills/{skill_id}")
+def delete_skill(skill_id: int, session: Session = Depends(get_session),
+                 current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER))):
+    s = session.get(DistilledSkill, skill_id)
+    if not s: raise HTTPException(status_code=404, detail="Skill 不存在")
+    session.delete(s); session.commit()
+    return {"ok": True}
+
+
+@router.post("/skills/{skill_id}/execute")
+def execute_skill(skill_id: int, instruction: str = Query(default=""),
+                  session: Session = Depends(get_session),
+                  current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER))):
+    s = session.get(DistilledSkill, skill_id)
+    if not s: raise HTTPException(status_code=404, detail="Skill 不存在")
+    inst = instruction or s.hermes_recommendation or ""
+    from app.services.project_service import call_llm_text
+    result = call_llm_text(f"Skill:{s.name}\n内容:{(s.content or '')[:3000]}\n指令:{inst}\n生成执行步骤。",
+        system_prompt="AI系统工程专家，输出可执行步骤。", timeout=60.0,
+        current_user=current_user, session=session, usage_description=f"执行Skill:{s.name}", lobster_agent="knowledge_consultant")
+    s.admin_notes = (s.admin_notes or "") + f"\n[{datetime.now().isoformat()}] {inst}"
+    s.status = "installed"; s.updated_at = datetime.now()
+    session.add(s); session.commit()
+    return {"skill_id": skill_id, "execution_result": result}

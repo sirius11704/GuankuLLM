@@ -1,103 +1,153 @@
-:root {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
-    'Noto Color Emoji';
-  line-height: 1.5;
-  font-weight: 400;
-  color-scheme: light;
+/* ==========================================================================
+   GuankuLLM Global Styles — extensions beyond tokens.css
+   ========================================================================== */
+
+/* ── Entrance animations ── */
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
-* {
-  box-sizing: border-box;
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
 }
 
-html,
-body,
-#root {
-  min-height: 100%;
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(16px); }
+  to   { opacity: 1; transform: translateX(0); }
 }
 
-html {
-  -webkit-text-size-adjust: 100%;
+.site-layout .site-layout-background {
+  background: var(--surface-base);
 }
 
-body {
-  margin: 0;
-  padding: 0;
-  min-height: 100vh;
-  background-color: #f0f2f5;
+/* ── Glass header ── */
+.glass-header {
+  background: var(--header-bg) !important;
+  backdrop-filter: var(--header-backdrop);
+  -webkit-backdrop-filter: var(--header-backdrop);
+  border-bottom: 1px solid var(--header-border);
 }
 
-a {
-  color: inherit;
+/* ── Card hover lift ── */
+.card-lift {
+  transition: box-shadow var(--transition-base), transform var(--transition-base);
+}
+.card-lift:hover {
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
 }
 
-img {
-  max-width: 100%;
+/* ── Gradient text utility ── */
+.gradient-text {
+  background: linear-gradient(135deg, var(--color-brand-400), var(--color-brand-600));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
 }
 
-.ant-layout {
-  min-width: 0;
+/* ── Status dot ── */
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.status-dot-active   { background: var(--color-success); }
+.status-dot-idle     { background: var(--color-warning); }
+.status-dot-offline  { background: var(--color-gray-300); }
+
+/* ── Animated background gradient (login page) ── */
+.animated-gradient-bg {
+  background: linear-gradient(-45deg, #0f172a, #1e293b, #172554, #1e3a8a);
+  background-size: 400% 400%;
+  animation: gradientShift 15s ease infinite;
+}
+@keyframes gradientShift {
+  0%   { background-position: 0% 50%; }
+  50%  { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
 }
 
-.ant-card,
-.ant-table-wrapper,
-.ant-tabs,
-.ant-form,
-.ant-space,
-.ant-row,
-.ant-col {
-  min-width: 0;
+/* ── Entrance animation for login card ── */
+.entrance-slide-up {
+  animation: fadeInUp 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.entrance-delay-1 { animation-delay: 0.1s; }
+.entrance-delay-2 { animation-delay: 0.2s; }
+.entrance-delay-3 { animation-delay: 0.3s; }
+
+/* ── Section divider ── */
+.section-divider {
+  border: none;
+  height: 1px;
+  background: var(--color-gray-100);
+  margin: var(--space-8) 0;
 }
 
+/* ── Accent strip (left decoration bar) ── */
+.accent-strip {
+  width: 3px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+/* ── Number ticker animation ── */
+@keyframes countUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.count-tick {
+  animation: countUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* ── Risk severity indicators ── */
+.risk-severity-critical { border-left: 3px solid var(--color-danger) !important; }
+.risk-severity-high     { border-left: 3px solid var(--color-warning) !important; }
+.risk-severity-medium   { border-left: 3px solid var(--color-info) !important; }
+.risk-severity-low      { border-left: 3px solid var(--color-success) !important; }
+
+/* ── Chat bubble enhancements ── */
+.chat-bubble-user {
+  background: var(--color-brand-500);
+  color: #ffffff;
+  border-radius: 18px 18px 4px 18px;
+  padding: 10px 16px;
+  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.25);
+  max-width: 80%;
+  align-self: flex-end;
+}
+.chat-bubble-assistant {
+  background: var(--color-gray-100);
+  color: var(--color-gray-800);
+  border-radius: 4px 18px 18px 18px;
+  padding: 10px 16px;
+  max-width: 80%;
+  align-self: flex-start;
+}
+
+/* ── Skeleton shimmer ── */
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.skeleton-shimmer {
+  background: linear-gradient(90deg, var(--color-gray-100) 25%, var(--color-gray-50) 50%, var(--color-gray-100) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+  border-radius: var(--radius-sm);
+}
+
+/* ── Responsive — keep existing breakpoints ── */
 @media (max-width: 992px) {
-  .ant-table-wrapper {
-    overflow-x: auto;
-  }
-
-  .ant-descriptions {
-    overflow-x: auto;
-  }
-
-  .ant-modal {
-    max-width: calc(100vw - 24px);
-  }
+  .ant-table-wrapper { overflow-x: auto; }
+  .ant-descriptions  { overflow-x: auto; }
+  .ant-modal         { max-width: calc(100vw - 24px); }
 }
 
 @media (max-width: 768px) {
-  body {
-    background-color: #f5f7fb;
-  }
-
-  .ant-card {
-    border-radius: 12px;
-  }
-
-  .ant-card-body {
-    padding: 16px;
-  }
-
-  .ant-statistic {
-    width: 100%;
-  }
-
-  .ant-statistic-content {
-    font-size: 24px;
-  }
-
-  .ant-tabs-nav {
-    margin-bottom: 12px !important;
-  }
-
-  .ant-table {
-    font-size: 12px;
-  }
-
-  .ant-form-item {
-    margin-bottom: 14px;
-  }
-
-  .ant-btn {
-    white-space: normal;
-  }
+  .ant-statistic { width: 100%; }
+  .ant-btn       { white-space: normal; }
 }

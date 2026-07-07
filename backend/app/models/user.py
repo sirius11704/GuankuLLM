@@ -9,6 +9,8 @@ class UserRole(str, Enum):
     ENGINEER = "Professional Engineer"
     GUEST = "Guest"
 
+ROLE_LABELS = {UserRole.ADMIN: "管理员", UserRole.PROJECT_MANAGER: "高级权限", UserRole.ENGINEER: "普通权限", UserRole.GUEST: "游客"}
+
 class UserBase(SQLModel):
     username: str = Field(index=True, unique=True)
     full_name: str
@@ -27,6 +29,7 @@ class UserBase(SQLModel):
     permissions_json: str = "[]" 
     
     # Auth
+    notes: Optional[str] = Field(default=None, description="备注，如职位/部门等，显示在用户信息中")
     hashed_password: Optional[str] = None
 
     def get_permissions(self) -> List[str]:

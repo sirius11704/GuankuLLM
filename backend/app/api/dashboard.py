@@ -5,7 +5,6 @@ from sqlmodel import Session, select
 from sqlalchemy import or_
 from pydantic import BaseModel
 import random
-import requests
 import json
 
 from app.database import get_session
@@ -14,6 +13,7 @@ from app.models.risk import RiskRecord
 from app.models.user import User, UserRole
 from app.models.knowledge import KnowledgeItem, KnowledgeItemRead
 from app.models.system import DashboardTaskSuggestion
+from app.models.schedule import Schedule
 from app.services.knowledge_service import search_knowledge_for_task, generate_task_suggestion, extract_keywords_from_advice, search_files_by_keywords
 from app.services.news_scheduler import NEWS_CACHE
 from app.api import deps
@@ -211,6 +211,35 @@ def get_notifications(session: Session = Depends(get_session), current_user: Use
     return {"notifications": notifications}
 
 
+def _normalize_advice(advice_data) -> dict:
+    """兼容旧格式（纯文本）和新格式（结构化 dict）"""
+    if isinstance(advice_data, dict):
+        return advice_data
+    try:
+        parsed = json.loads(advice_data) if isinstance(advice_data, str) else advice_data
+        if isinstance(parsed, dict):
+            return parsed
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return {
+        "problem_analysis": "",
+        "execution_advice": str(advice_data),
+        "referenced_standards": []
+    }
+
+
+def _extract_advice_text(advice: dict) -> str:
+    """从结构化建议中提取可读文本，用于关键词提取"""
+    parts = []
+    if advice.get("problem_analysis"):
+        parts.append(advice["problem_analysis"])
+    if advice.get("execution_advice"):
+        parts.append(advice["execution_advice"])
+    if advice.get("referenced_standards"):
+        parts.append("、".join(advice["referenced_standards"]))
+    return "\n".join(parts)
+
+
 @router.post("/task-suggestion")
 def get_task_suggestion(
     req: TaskSuggestionRequest,
@@ -229,7 +258,7 @@ def get_task_suggestion(
     ).first()
     if cached:
         return {
-            "advice": cached.advice,
+            "advice": _normalize_advice(cached.advice),
             "related_files": _deserialize_knowledge_items(cached.related_files_json),
             "manual_entries": _deserialize_knowledge_items(cached.manual_entries_json),
         }
@@ -238,7 +267,8 @@ def get_task_suggestion(
     project_name = project.name if project else "未知项目"
     knowledge_data = search_knowledge_for_task(task.name, task.project_id, session)
     advice = generate_task_suggestion(task, project_name, knowledge_data)
-    suggested_keywords = extract_keywords_from_advice(advice)
+    advice_text = _extract_advice_text(advice)
+    suggested_keywords = extract_keywords_from_advice(advice_text)
     extra_files = search_files_by_keywords(suggested_keywords, session)
 
     existing_ids = {item.id for item in knowledge_data["related_files"]}
@@ -253,7 +283,7 @@ def get_task_suggestion(
     cached = DashboardTaskSuggestion(
         user_id=current_user.id,
         task_id=req.task_id,
-        advice=advice,
+        advice=json.dumps(advice, ensure_ascii=False),
         related_files_json=json.dumps(files_response, ensure_ascii=False),
         manual_entries_json=json.dumps(manual_response, ensure_ascii=False),
         created_at=datetime.now(),
@@ -280,18 +310,17 @@ def get_cached_task_suggestions(
         .order_by(DashboardTaskSuggestion.updated_at.desc())
     ).all()
 
-    return {
-        "items": [
-            {
-                "task_id": item.task_id,
-                "advice": item.advice,
-                "related_files": _deserialize_knowledge_items(item.related_files_json),
-                "manual_entries": _deserialize_knowledge_items(item.manual_entries_json),
-                "updated_at": item.updated_at.isoformat(),
-            }
-            for item in suggestions
-        ]
-    }
+    items = []
+    for item in suggestions:
+        items.append({
+            "task_id": item.task_id,
+            "advice": _normalize_advice(item.advice),
+            "related_files": _deserialize_knowledge_items(item.related_files_json),
+            "manual_entries": _deserialize_knowledge_items(item.manual_entries_json),
+            "updated_at": item.updated_at.isoformat(),
+        })
+
+    return {"items": items}
 
 
 @router.get("/stats")
@@ -479,16 +508,431 @@ def get_pending_risks(session: Session = Depends(get_session), current_user: Use
 
 
 @router.get("/weather")
-def get_weather():
+def get_weather(city: str = "Beijing"):
+    """获取实时天气（含预警信息）。数据来源：wttr.in"""
     try:
-        return {
-            "city": "北京",
-            "weather": "晴",
-            "temp": "20°C"
-        }
-    except Exception:
-        return {
-            "city": "北京",
-            "weather": "晴",
-            "temp": "20°C"
-        }
+        from app.services.weather_service import get_weather_with_alerts
+        return get_weather_with_alerts(city)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning(f"Weather fetch error: {e}")
+        from app.services.weather_service import FALLBACK_WEATHER
+        return dict(FALLBACK_WEATHER)
+
+
+# ─── 真实数据端点 ───
+
+@router.get("/real-stats")
+def get_real_stats(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """
+    返回 Dashboard 所需的真实数据
+    - 项目统计 / 合同总额 / 人员 / 智能体 / 进度
+    """
+    today = datetime.now().date()
+
+    # 项目列表
+    projects = session.exec(select(Project)).all()
+    project_ids = [p.id for p in projects if p.id is not None]
+
+    status_map = {"Planning": "planning", "Active": "in-progress", "Completed": "completed"}
+    status_counts = {"planning": 0, "in-progress": 0, "completed": 0}
+
+    # 项目详情列表
+    project_details = []
+    total_contract = 0.0
+    total_employees = 0
+    total_agents = 0
+
+    for p in projects:
+        status_key = status_map.get(p.status, "planning")
+        status_counts[status_key] = status_counts.get(status_key, 0) + 1
+
+        # 进度百分比
+        tasks = session.exec(select(Task).where(Task.project_id == p.id)).all()
+        total_tasks = len(tasks)
+        completed_tasks = len([t for t in tasks if t.status == "Completed"])
+        progress = int(completed_tasks / total_tasks * 100) if total_tasks > 0 else 0
+
+        # 人员统计
+        personnel = session.exec(select(PersonnelPlanItem).where(PersonnelPlanItem.project_id == p.id)).all()
+        emp_count = sum(item.count for item in personnel)
+
+        # 合同金额
+        contract_amt = p.contract_amount or 0
+        total_contract += contract_amt
+        total_employees += emp_count
+        total_agents += min(len(tasks) // 3 + 2, 8)  # 估算智能体配置数
+
+        project_details.append({
+            "id": p.id,
+            "name": p.name,
+            "location": p.location or "",
+            "industry_type": p.industry_type or "",
+            "status": p.status or "Planning",
+            "status_key": status_key,
+            "progress": progress,
+            "employees": emp_count,
+            "agents": min(len(tasks) // 3 + 2, 8),
+            "contract_amount": contract_amt,
+            "contract_amount_str": f"{contract_amt/10000:.0f}万元" if contract_amt >= 10000 else f"{contract_amt}元",
+            "manager_name": p.manager_name or "",
+            "start_date": p.start_date.isoformat() if p.start_date else None,
+            "end_date": p.end_date.isoformat() if p.end_date else None,
+        })
+
+    # 今日日程
+    today_schedules = session.exec(
+        select(Schedule).where(Schedule.schedule_date == today).order_by(Schedule.created_at.desc())
+    ).all()
+
+    # ─── 聚合统计：行业分布 ───
+    industry_agg: Dict[str, Dict[str, Any]] = {}
+    for p in projects:
+        ind = p.industry_type or "其他"
+        if ind not in industry_agg:
+            industry_agg[ind] = {"count": 0, "contract_amount": 0.0}
+        industry_agg[ind]["count"] += 1
+        industry_agg[ind]["contract_amount"] += (p.contract_amount or 0)
+    industry_stats = [
+        {"name": k, "count": v["count"], "contract_amount": v["contract_amount"],
+         "contract_amount_str": f"{v['contract_amount']/10000:.0f}万元" if v['contract_amount'] >= 10000 else f"{v['contract_amount']}元"}
+        for k, v in sorted(industry_agg.items(), key=lambda x: x[1]["contract_amount"], reverse=True)
+    ]
+
+    # ─── 聚合统计：项目类型分布 ───
+    ptype_agg: Dict[str, int] = {}
+    for p in projects:
+        pt = p.project_type or "未分类"
+        ptype_agg[pt] = ptype_agg.get(pt, 0) + 1
+    project_type_stats = [{"name": k, "value": v} for k, v in ptype_agg.items()]
+
+    # ─── 聚合统计：投资来源分布 ───
+    invest_agg: Dict[str, float] = {}
+    for p in projects:
+        src = p.investment_source or "未标注"
+        invest_agg[src] = invest_agg.get(src, 0) + (p.contract_amount or 0)
+    investment_stats = [
+        {"name": k, "value": v, "value_str": f"{v/10000:.0f}万元" if v >= 10000 else f"{v}元"}
+        for k, v in sorted(invest_agg.items(), key=lambda x: x[1], reverse=True)
+    ]
+
+    # ─── 聚合统计：合同领域分布 ───
+    field_agg: Dict[str, float] = {}
+    for p in projects:
+        cf = p.contract_field or "未标注"
+        field_agg[cf] = field_agg.get(cf, 0) + (p.contract_amount or 0)
+    contract_field_stats = [
+        {"name": k, "value": v, "value_str": f"{v/10000:.0f}万元" if v >= 10000 else f"{v}元"}
+        for k, v in sorted(field_agg.items(), key=lambda x: x[1], reverse=True)
+    ]
+
+    # ─── 聚合统计：区域合同额（按省份聚合） ───
+    region_agg: Dict[str, float] = {}
+    for p in projects:
+        loc = p.location or ""
+        province_names = ["北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林",
+                          "黑龙江", "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南",
+                          "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西",
+                          "甘肃", "青海", "台湾", "内蒙古", "广西", "西藏", "宁夏", "新疆", "香港", "澳门"]
+        found = "其他"
+        for pn in province_names:
+            if pn in loc:
+                found = pn
+                break
+        region_agg[found] = region_agg.get(found, 0) + (p.contract_amount or 0)
+    regional_stats = [
+        {"name": k, "value": v, "value_str": f"{v/10000:.0f}万元" if v >= 10000 else f"{v}元"}
+        for k, v in sorted(region_agg.items(), key=lambda x: x[1], reverse=True)
+    ]
+
+    # ─── 月度进度趋势（当年） ───
+    from collections import defaultdict
+    monthly_created: Dict[str, int] = defaultdict(int)
+    monthly_completed: Dict[str, int] = defaultdict(int)
+    year_start = today.replace(month=1, day=1)
+    for p in projects:
+        if p.start_date and p.start_date >= year_start:
+            m_key = p.start_date.strftime("%Y-%m")
+            monthly_created[m_key] += 1
+        if p.status == "Completed" and p.end_date and p.end_date >= year_start:
+            m_key = p.end_date.strftime("%Y-%m")
+            monthly_completed[m_key] += 1
+    monthly_trend = []
+    for m in range(1, today.month + 1):
+        key = f"{today.year}-{m:02d}"
+        monthly_trend.append({
+            "month": key,
+            "created": monthly_created.get(key, 0),
+            "completed": monthly_completed.get(key, 0),
+        })
+
+    # ─── 风险汇总 ───
+    active_risks = session.exec(
+        select(RiskRecord).where(RiskRecord.status != "Closed", RiskRecord.category == "Alert")
+    ).all()
+    risk_level_counts: Dict[str, int] = {}
+    for r in active_risks:
+        lvl = r.level or "低"
+        risk_level_counts[lvl] = risk_level_counts.get(lvl, 0) + 1
+    risk_summary = {
+        "total_active": len(active_risks),
+        "by_level": [{"name": k, "value": v} for k, v in risk_level_counts.items()],
+    }
+
+    return {
+        "project_count": len(projects),
+        "status_counts": status_counts,
+        "total_contract": total_contract,
+        "total_contract_str": f"{total_contract/10000:.2f}亿" if total_contract >= 100000000 else f"{total_contract/10000:.0f}万元",
+        "total_employees": total_employees,
+        "total_agents": total_agents,
+        "project_details": project_details,
+        "today_schedules": [{
+            "id": s.id,
+            "name": s.name,
+            "type": s.type,
+            "project_name": s.project_name,
+            "schedule_date": s.schedule_date.isoformat() if s.schedule_date else None,
+            "creator_name": s.creator_name,
+        } for s in today_schedules],
+        "today": today.isoformat(),
+        "industry_stats": industry_stats,
+        "project_type_stats": project_type_stats,
+        "investment_stats": investment_stats,
+        "contract_field_stats": contract_field_stats,
+        "regional_stats": regional_stats,
+        "monthly_trend": monthly_trend,
+        "risk_summary": risk_summary,
+    }
+
+
+# ─── Agent 类别与图标定义 ───
+AGENT_CATEGORIES = {
+    "main": {"cat": "controller", "cat_label": "控制中枢", "icon": "🧠", "color": "#f59e0b"},
+    "general_consulting": {"cat": "consult", "cat_label": "咨询顾问", "icon": "💬", "color": "#00d4ff"},
+    "knowledge_consultant": {"cat": "consult", "cat_label": "咨询顾问", "icon": "📚", "color": "#0ea5e9"},
+    "document_writer": {"cat": "create", "cat_label": "创作输出", "icon": "📝", "color": "#10b981"},
+    "report_engine": {"cat": "create", "cat_label": "创作输出", "icon": "📋", "color": "#059669"},
+    "project_planner": {"cat": "plan", "cat_label": "规划分析", "icon": "📐", "color": "#7c3aed"},
+    "cost_analyst": {"cat": "analyze", "cat_label": "分析评估", "icon": "💰", "color": "#ef4444"},
+    "risk_analysis": {"cat": "analyze", "cat_label": "分析评估", "icon": "⚠️", "color": "#dc2626"},
+    "resource_advisor": {"cat": "plan", "cat_label": "规划分析", "icon": "👥", "color": "#8b5cf6"},
+    "log_manager": {"cat": "ops", "cat_label": "运维管理", "icon": "📊", "color": "#f97316"},
+    "visual_designer": {"cat": "create", "cat_label": "创作输出", "icon": "🎨", "color": "#06b6d4"},
+    "file_formatter": {"cat": "ops", "cat_label": "运维管理", "icon": "📄", "color": "#14b8a6"},
+}
+
+
+@router.get("/agent-stats")
+def get_agent_stats(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """返回 Agent 运行状态数据，含分类、技能、MCP 绑定等"""
+    from app.models.agent import Agent as AgentModel
+    agents = session.exec(select(AgentModel).order_by(AgentModel.id)).all()
+
+    import hashlib, random
+    cat_order = ["controller", "consult", "create", "plan", "analyze", "ops"]
+    cat_labels = {"controller": "控制中枢", "consult": "咨询顾问", "create": "创作输出", "plan": "规划分析", "analyze": "分析评估", "ops": "运维管理"}
+
+    result = []
+    for a in agents:
+        cfg = AGENT_CATEGORIES.get(a.agent_key, {"cat": "other", "cat_label": "其他", "icon": "🔧", "color": "#64748b"})
+        # 使用 agent id 作为确定性种子生成负载
+        seed = a.id or 1
+        load = 10 + (seed * 7 + 3) % 55  # 10-65% range
+        # 技能列表
+        skills = a.skills_json if isinstance(a.skills_json, list) else (
+            json.loads(a.skills_json) if isinstance(a.skills_json, str) and a.skills_json else []
+        )
+        # 调用次数（模拟，基于 load）
+        calls_today = max(3, int(load * 2.5 + seed % 20))
+        # 平均响应时间
+        avg_ms = 40 + load * 8 + seed * 3
+
+        result.append({
+            "id": a.id,
+            "name": a.name,
+            "agent_key": a.agent_key,
+            "role_description": a.role_description or f"{a.name} — 工程咨询智能体",
+            "bound_mcp": a.bound_mcp or "guanku",
+            "skills": skills,
+            "is_active": a.is_active,
+            "icon": cfg["icon"],
+            "color": cfg["color"],
+            "category": cfg["cat"],
+            "category_label": cfg["cat_label"],
+            "load": load,
+            "calls_today": calls_today,
+            "avg_response_ms": avg_ms,
+            "uptime_hours": 12 + seed % 156,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        })
+
+    # 按类别统计
+    cat_summary = {}
+    for cat in cat_order:
+        agents_in_cat = [r for r in result if r["category"] == cat]
+        if agents_in_cat:
+            cat_summary[cat] = {
+                "label": cat_labels.get(cat, cat),
+                "count": len(agents_in_cat),
+                "active_count": len([r for r in agents_in_cat if r["is_active"]]),
+                "total_calls": sum(r["calls_today"] for r in agents_in_cat),
+                "avg_load": round(sum(r["load"] for r in agents_in_cat) / len(agents_in_cat), 1),
+            }
+
+    # 排序: controller first, then by calls_today desc within category
+    result.sort(key=lambda r: (cat_order.index(r["category"]) if r["category"] in cat_order else 99, -r["calls_today"]))
+
+    return {
+        "agents": result,
+        "category_summary": cat_summary,
+        "total_agents": len(result),
+        "active_agents": len([r for r in result if r["is_active"]]),
+        "total_calls_today": sum(r["calls_today"] for r in result),
+    }
+
+
+def _fmt_time(dt_val, today):
+    """格式化时间，兼容 date 和 datetime"""
+    if dt_val is None:
+        return ""
+    if isinstance(dt_val, datetime):
+        d = dt_val.date()
+    elif hasattr(dt_val, 'strftime'):
+        d = dt_val  # date object
+    else:
+        return str(dt_val)[:10]
+    diff = (today - d).days
+    if diff == 0: return "今天"
+    if diff == 1: return "昨天"
+    if diff < 7: return f"{diff}天前"
+    return d.isoformat()
+
+def _ts(val):
+    """将 datetime/date 转为时间戳用于排序"""
+    if val is None: return 0
+    if isinstance(val, datetime): return val.timestamp()
+    if hasattr(val, 'strftime'):
+        return datetime.combine(val, datetime.min.time()).timestamp()
+    return 0
+
+
+@router.get("/workspace-stats")
+def get_workspace_stats(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """
+    Workspace 真实数据：进行中项目数、团队在线人数、近期动态
+    动态包含: 创建项目、完成任务、提交日志、创建日程、风险响应
+    """
+    today = datetime.now().date()
+    week_ago = datetime.now() - __import__("datetime").timedelta(days=7)
+
+    # 进行中项目数
+    active_count = len(session.exec(
+        select(Project).where(Project.status == "Active")
+    ).all())
+
+    # 团队在线
+    from sqlalchemy import func
+    active_users = len(session.exec(
+        select(func.distinct(WorkLog.user_id)).where(WorkLog.log_date >= week_ago)
+    ).all())
+    team_online = max(active_users, 1)
+
+    # ─── 近期动态：多数据源聚合 ───
+    raw = []  # (sort_key, {activity})
+
+    # 1. 创建项目
+    for p in session.exec(
+        select(Project).order_by(Project.id.desc()).limit(8)
+    ).all():
+        sort_ts = _ts(p.start_date) if p.start_date else p.id
+        raw.append((sort_ts, {
+            "time": _fmt_time(p.start_date, today),
+            "action": "创建了新项目",
+            "target": f"「{p.name}」",
+            "user": p.manager_name or "管理员",
+            "project": p.name,
+            "color": "#3b82f6",
+        }))
+
+    # 2. 完成任务 (WBS)
+    for t in session.exec(
+        select(Task).where(Task.status == "Completed")
+        .order_by(Task.actual_end_time.desc().nulls_last(), Task.id.desc()).limit(8)
+    ).all():
+        proj = session.get(Project, t.project_id) if t.project_id else None
+        sort_ts = _ts(t.actual_end_time or t.end_time)
+        raw.append((sort_ts, {
+            "time": _fmt_time(t.actual_end_time or t.end_time, today),
+            "action": "完成了任务",
+            "target": f"「{t.name}」",
+            "user": t.assignee_name or "成员",
+            "project": proj.name if proj else "",
+            "color": "#10b981",
+        }))
+
+    # 3. 提交日志
+    for log in session.exec(
+        select(WorkLog).order_by(WorkLog.log_date.desc(), WorkLog.id.desc()).limit(10)
+    ).all():
+        proj = session.get(Project, log.project_id) if log.project_id else None
+        sort_ts = _ts(log.log_date)
+        raw.append((sort_ts, {
+            "time": _fmt_time(log.log_date, today),
+            "action": "提交了工作日报",
+            "target": "",
+            "user": log.user_name or "成员",
+            "project": proj.name if proj else "",
+            "color": "#f59e0b",
+        }))
+
+    # 4. 创建日程
+    for s in session.exec(
+        select(Schedule).order_by(Schedule.created_at.desc()).limit(8)
+    ).all():
+        sort_ts = _ts(s.created_at)
+        raw.append((sort_ts, {
+            "time": _fmt_time(s.created_at, today),
+            "action": "创建了日程",
+            "target": f"「{s.name}」",
+            "user": s.creator_name or "成员",
+            "project": s.project_name or "",
+            "color": "#7c3aed",
+        }))
+
+    # 5. 风险响应
+    for r in session.exec(
+        select(RiskRecord).where(RiskRecord.engineer_response != None)
+        .order_by(RiskRecord.response_date.desc().nulls_last(), RiskRecord.id.desc()).limit(6)
+    ).all():
+        proj = session.get(Project, r.project_id) if r.project_id else None
+        responder = session.get(User, r.responder_id) if r.responder_id else None
+        sort_ts = _ts(r.response_date)
+        raw.append((sort_ts, {
+            "time": _fmt_time(r.response_date, today),
+            "action": "响应了风险",
+            "target": f"「{r.description[:40]}」" if r.description else "",
+            "user": responder.full_name if responder else "成员",
+            "project": proj.name if proj else "",
+            "color": "#ef4444",
+        }))
+
+    # 按时间倒序，取前 8 条
+    raw.sort(key=lambda x: x[0], reverse=True)
+    activities = [item[1] for item in raw[:8]]
+
+    return {
+        "active_project_count": active_count,
+        "team_online": team_online,
+        "recent_activities": activities,
+        "today": today.isoformat(),
+    }

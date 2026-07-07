@@ -55,6 +55,8 @@ def list_my_files(
                 "source_module": f.source_module,
                 "created_at": f.created_at.isoformat() if f.created_at else None,
                 "generated_format": f.generated_format,
+                "generated_path": f.generated_path,
+                "has_file": bool(f.generated_path),
             }
             for f in files
         ],
@@ -127,6 +129,7 @@ def generate_formatted_file(
     file_id: int,
     req: GenerateFileRequest,
     current_user: User = Depends(deps.get_current_user),
+    session = Depends(deps.get_session),
 ):
     """生成格式化文件。调用 Hermes file_formatter Agent。"""
     try:
@@ -135,6 +138,8 @@ def generate_formatted_file(
             user_id=current_user.id,
             file_type=req.file_type,
             format_template_id=req.format_template_id,
+            current_user=current_user,
+            session=session,
         )
         return {
             "success": True,
@@ -165,7 +170,7 @@ def download_file(
     if not os.path.isfile(gf.generated_path):
         raise HTTPException(status_code=404, detail="生成文件已丢失，请重新生成")
 
-    ext_map = {"docx": "docx", "xlsx": "xlsx", "ppt": "pptx"}
+    ext_map = {"docx": "docx", "xlsx": "xlsx", "ppt": "pptx", "html": "html", "pdf": "pdf"}
     ext = ext_map.get(gf.generated_format, "docx")
     filename = f"{gf.title}.{ext}"
 
@@ -173,6 +178,22 @@ def download_file(
         path=gf.generated_path,
         filename=filename,
         media_type="application/octet-stream",
+    )
+
+
+@router.get("/output")
+def download_output_file(path: str = ""):
+    """直接从 output 目录下载文件（用于 Agent 生成文件的客服端下载）。"""
+    safe_name = os.path.basename(path)
+    if not safe_name or ".." in safe_name:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    file_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "output", safe_name
+    )
+    if not os.path.isfile(file_path):
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(
+        path=file_path, filename=safe_name, media_type="application/octet-stream",
     )
 
 
@@ -303,6 +324,7 @@ def admin_toggle_format(
 def admin_suggest_format(
     req: FormatSuggestRequest,
     current_user: User = Depends(deps.get_current_admin_user),
+    session = Depends(deps.get_session),
 ):
     """调用 Hermes 获取格式建议。"""
     try:
@@ -310,6 +332,8 @@ def admin_suggest_format(
             name=req.name,
             file_type=req.file_type,
             scenario_description=req.scenario_description,
+            current_user=current_user,
+            session=session,
         )
         return {"success": True, "data": {"_note": "Hermes 格式建议（原始输出，请审阅后保存）", "format_config": result}}
     except RuntimeError as e:

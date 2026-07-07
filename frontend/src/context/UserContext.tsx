@@ -12,11 +12,13 @@ export const UserRole = {
 
 export type UserRole = typeof UserRole[keyof typeof UserRole];
 
+export const ROLE_LABELS: Record<string, string> = {
+  'Administrator': '管理员', 'Project Manager': '高级权限',
+  'Professional Engineer': '普通权限', 'Guest': '游客',
+};
+
 interface User {
-  id: number;
-  username: string;
-  full_name: string;
-  role: UserRole;
+  id: number; username: string; full_name: string; role: UserRole; notes?: string | null;
 }
 
 interface UserContextType {

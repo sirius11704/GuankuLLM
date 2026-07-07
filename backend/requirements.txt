@@ -29,3 +29,4 @@ python-dateutil
 pytz
 opencv-python-headless
 cryptography
+lark-oapi>=1.2.0,<2.0.0

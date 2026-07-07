@@ -127,6 +127,7 @@ def perform_analysis(session: Session, analysis_id: int):
                         current_user=None,
                         session=session,
                         usage_description="视频风险识别分析",
+                        lobster_agent="project_planner",
                     )
                     
                     if result and result.get('detected') is True:

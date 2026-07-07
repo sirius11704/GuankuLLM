@@ -1,10 +1,12 @@
+import os
+import secrets
 from datetime import datetime, timedelta
 from typing import Optional, Union, Any
 from jose import jwt
 from passlib.context import CryptContext
 
-# Secret key for JWT. In production, this should be in env vars.
-SECRET_KEY = "guanku-llm-secret-key-change-me"
+# Secret key for JWT. Read from env; fall back to random key (invalidates existing tokens on restart)
+SECRET_KEY = os.environ.get("SECRET_KEY", secrets.token_hex(32))
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 # 1 day
 

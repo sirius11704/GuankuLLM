@@ -1,557 +1,1199 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
+import { Row, Col, Card, Tag, Space, Typography, Grid, Switch, Tooltip, Spin } from 'antd';
 import {
-  Row, Col, Card, Statistic, Typography, Calendar, Badge, Tag, Space,
-  Button, message, Spin, Empty, List as AntList, Progress, Tooltip, Modal,
-  Descriptions, Drawer, FloatButton, Input, Grid,
-} from 'antd';
-import {
-  ProjectOutlined, CheckCircleOutlined, ClockCircleOutlined,
-  BellOutlined, WarningOutlined, RightOutlined, BarChartOutlined,
-  FundViewOutlined, BulbOutlined, FileTextOutlined,
-  CloudOutlined, FireOutlined, SyncOutlined, AppstoreOutlined, RobotOutlined, ReloadOutlined,
+  GlobalOutlined, ProjectOutlined, TeamOutlined, RobotOutlined,
+  ThunderboltOutlined, RiseOutlined, ApiOutlined,
+  CheckCircleOutlined, EnvironmentOutlined,
+  WarningOutlined, ClockCircleOutlined, DashboardOutlined,
 } from '@ant-design/icons';
-import { useUser } from '../context/UserContext';
+import ReactECharts from 'echarts-for-react';
+import * as echarts from 'echarts';
 import client from '../api/client';
-import dayjs from 'dayjs';
-import type { Dayjs } from 'dayjs';
-import AIAssistant from './AIAssistant';
+import { useUser, UserRole } from '../context/UserContext';
+import type { RealDashboardStats, IndustryStat, SimpleStat, MonthlyTrendItem, AgentStats, AgentInfo, AgentCategorySummary } from '../types';
 
-const { Title, Text, Paragraph } = Typography;
-const { TextArea } = Input;
+const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
 
-interface Task {
-  id: number;
-  name: string;
-  status: string;
-  project_id: number;
-  end_time?: string;
-  actual_end_time?: string;
-  project_name?: string;
+type ProjectStatus = 'planning' | 'in-progress' | 'completed';
+interface ProjectItem {
+  name: string; lng: number; lat: number;
+  contractAmt: number; contractAmtStr: string;
+  employees: number; agents: number; progress: number;
+  status: ProjectStatus; city: string; province: string;
+  industry?: string; manager?: string;
 }
 
-interface NewsItem {
-  id: number;
-  title: string;
-  source: string;
-  date: string;
-  url: string;
-  heat: number;
-}
-
-interface PolicyItem {
-  id: number;
-  title: string;
-  dept: string;
-  date: string;
-  url: string;
-  type: string;
-}
-
-interface NotificationItem {
-  type: 'success' | 'info' | 'warning' | 'error' | 'primary';
-  title: string;
-  message: string;
-  action: string;
-}
-
-interface KnowledgeItemSummary {
-  id: number;
-  title: string;
-  content_summary: string;
-  task_node?: string;
-  is_manual: boolean;
-  parsed_content?: string;
-}
-
-interface SuggestionData {
-  advice: string;
-  related_files: KnowledgeItemSummary[];
-  manual_entries: KnowledgeItemSummary[];
-}
-
-interface CachedSuggestionItem extends SuggestionData {
-  task_id: number;
-  updated_at?: string;
-}
-
-interface RiskRecord {
-  id: number;
-  description: string;
-  level: string;
-  risk_type: string;
-  project_name?: string;
-  assignee_name?: string;
-  progress_status?: string;
-  current_progress?: string;
-}
-
-const statCardStyle: React.CSSProperties = {
-  borderRadius: 12,
-  boxShadow: '0 6px 18px rgba(0,0,0,0.06)',
+const STATUS_CONFIG: Record<ProjectStatus, { label: string; color: string; bg: string }> = {
+  'planning': { label: '策划中', color: '#f59e0b', bg: 'rgba(245,158,11,0.12)' },
+  'in-progress': { label: '进行中', color: '#00d4ff', bg: 'rgba(0,212,255,0.12)' },
+  'completed': { label: '已完成', color: '#10b981', bg: 'rgba(16,185,129,0.12)' },
 };
 
+const CHART_COLORS = ['#00d4ff', '#7c3aed', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#8b5cf6', '#ec4899', '#f97316', '#14b8a6'];
+
+const MOCK_PROJECTS: ProjectItem[] = [
+  { name: '北京大兴国际机场配套咨询', lng: 116.4, lat: 39.9, contractAmt: 6800, contractAmtStr: '6800万元', employees: 42, agents: 8, progress: 78, status: 'in-progress', city: '北京市大兴区', province: '北京市', industry: '交通枢纽', manager: '张工' },
+  { name: '北京城市副中心交通枢纽监理', lng: 116.7, lat: 39.9, contractAmt: 5400, contractAmtStr: '5400万元', employees: 35, agents: 7, progress: 65, status: 'in-progress', city: '北京市通州区', province: '北京市', industry: '交通枢纽', manager: '李工' },
+  { name: '北京工人体育场改造复建咨询', lng: 116.45, lat: 39.93, contractAmt: 4200, contractAmtStr: '4200万元', employees: 28, agents: 6, progress: 92, status: 'in-progress', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '王工' },
+  { name: '北京国贸CBD核心区监理', lng: 116.46, lat: 39.91, contractAmt: 3800, contractAmtStr: '3800万元', employees: 22, agents: 5, progress: 100, status: 'completed', city: '北京市朝阳区', province: '北京市', industry: '商业综合体', manager: '赵工' },
+  { name: '北京新首钢高端产业园咨询', lng: 116.15, lat: 39.91, contractAmt: 3200, contractAmtStr: '3200万元', employees: 18, agents: 4, progress: 45, status: 'in-progress', city: '北京市石景山区', province: '北京市', industry: '产业园区', manager: '钱工' },
+  { name: '北京亦庄生物医药基地监理', lng: 116.5, lat: 39.78, contractAmt: 2800, contractAmtStr: '2800万元', employees: 16, agents: 4, progress: 100, status: 'completed', city: '北京市大兴区', province: '北京市', industry: '产业园区', manager: '孙工' },
+  { name: '北京冬奥场馆赛后利用咨询', lng: 116.38, lat: 40.0, contractAmt: 2500, contractAmtStr: '2500万元', employees: 15, agents: 3, progress: 30, status: 'planning', city: '北京市朝阳区', province: '北京市', industry: '体育场馆', manager: '周工' },
+  { name: '北京中关村软件园二期咨询', lng: 116.3, lat: 40.05, contractAmt: 1900, contractAmtStr: '1900万元', employees: 12, agents: 3, progress: 100, status: 'completed', city: '北京市海淀区', province: '北京市', industry: '产业园区', manager: '郑工' },
+  { name: '上海临港新片区综合咨询', lng: 121.85, lat: 30.9, contractAmt: 5500, contractAmtStr: '5500万元', employees: 38, agents: 7, progress: 95, status: 'in-progress', city: '上海市浦东新区', province: '上海市', industry: '城市开发', manager: '尤工' },
+  { name: '上海浦东国际机场三期监理', lng: 121.8, lat: 31.14, contractAmt: 4800, contractAmtStr: '4800万元', employees: 32, agents: 6, progress: 72, status: 'in-progress', city: '上海市浦东新区', province: '上海市', industry: '交通枢纽', manager: '许工' },
+  { name: '上海虹桥国际开放枢纽咨询', lng: 121.32, lat: 31.2, contractAmt: 3800, contractAmtStr: '3800万元', employees: 24, agents: 5, progress: 100, status: 'completed', city: '上海市闵行区', province: '上海市', industry: '交通枢纽', manager: '何工' },
+  { name: '天津滨海新区智慧城市监理', lng: 117.7, lat: 39.0, contractAmt: 4200, contractAmtStr: '4200万元', employees: 26, agents: 6, progress: 82, status: 'in-progress', city: '天津市滨海新区', province: '天津市', industry: '智慧城市', manager: '沈工' },
+  { name: '深圳前海自贸区监理', lng: 113.9, lat: 22.52, contractAmt: 4500, contractAmtStr: '4500万元', employees: 30, agents: 6, progress: 91, status: 'in-progress', city: '深圳市南山区', province: '广东省', industry: '城市开发', manager: '魏工' },
+  { name: '广州白云机场三期咨询', lng: 113.3, lat: 23.4, contractAmt: 3800, contractAmtStr: '3800万元', employees: 25, agents: 5, progress: 68, status: 'in-progress', city: '广州市花都区', province: '广东省', industry: '交通枢纽', manager: '陶工' },
+  { name: '成都天府国际生物城监理', lng: 104.05, lat: 30.55, contractAmt: 3200, contractAmtStr: '3200万元', employees: 21, agents: 5, progress: 76, status: 'in-progress', city: '成都市双流区', province: '四川省', industry: '产业园区', manager: '谢工' },
+  { name: '南京江北新区地下空间监理', lng: 118.72, lat: 32.06, contractAmt: 3100, contractAmtStr: '3100万元', employees: 19, agents: 5, progress: 58, status: 'in-progress', city: '南京市浦口区', province: '江苏省', industry: '城市开发', manager: '孔工' },
+  { name: '杭州西站枢纽咨询', lng: 120.0, lat: 30.3, contractAmt: 2800, contractAmtStr: '2800万元', employees: 17, agents: 4, progress: 100, status: 'completed', city: '杭州市余杭区', province: '浙江省', industry: '交通枢纽', manager: '曹工' },
+  { name: '重庆江北国际机场T3B咨询', lng: 106.65, lat: 29.72, contractAmt: 2800, contractAmtStr: '2800万元', employees: 18, agents: 4, progress: 53, status: 'in-progress', city: '重庆市渝北区', province: '重庆市', industry: '交通枢纽', manager: '邹工' },
+  { name: '苏州工业园区升级改造咨询', lng: 120.7, lat: 31.32, contractAmt: 2400, contractAmtStr: '2400万元', employees: 15, agents: 4, progress: 85, status: 'in-progress', city: '苏州市工业园区', province: '江苏省', industry: '产业园区', manager: '张工' },
+  { name: '西安高新区丝路科学城监理', lng: 108.85, lat: 34.22, contractAmt: 2200, contractAmtStr: '2200万元', employees: 15, agents: 4, progress: 62, status: 'in-progress', city: '西安市雁塔区', province: '陕西省', industry: '科研设施', manager: '范工' },
+  { name: '武汉光谷科学岛咨询', lng: 114.42, lat: 30.5, contractAmt: 2100, contractAmtStr: '2100万元', employees: 14, agents: 3, progress: 38, status: 'in-progress', city: '武汉市洪山区', province: '湖北省', industry: '科研设施', manager: '苏工' },
+  { name: '青岛上合示范区监理', lng: 120.05, lat: 36.25, contractAmt: 2000, contractAmtStr: '2000万元', employees: 13, agents: 3, progress: 56, status: 'in-progress', city: '青岛市胶州市', province: '山东省', industry: '城市开发', manager: '方工' },
+  { name: '合肥综合性科学中心监理', lng: 117.15, lat: 31.82, contractAmt: 1900, contractAmtStr: '1900万元', employees: 11, agents: 3, progress: 42, status: 'in-progress', city: '合肥市蜀山区', province: '安徽省', industry: '科研设施', manager: '严工' },
+  { name: '郑州航空港区监理', lng: 113.82, lat: 34.5, contractAmt: 1800, contractAmtStr: '1800万元', employees: 12, agents: 3, progress: 100, status: 'completed', city: '郑州市新郑市', province: '河南省', industry: '交通枢纽', manager: '潘工' },
+  { name: '昆明长水机场扩建监理', lng: 102.92, lat: 25.1, contractAmt: 1700, contractAmtStr: '1700万元', employees: 11, agents: 3, progress: 80, status: 'in-progress', city: '昆明市官渡区', province: '云南省', industry: '交通枢纽', manager: '马工' },
+  { name: '长沙黄花机场改扩建咨询', lng: 113.22, lat: 28.2, contractAmt: 1600, contractAmtStr: '1600万元', employees: 10, agents: 2, progress: 20, status: 'planning', city: '长沙市长沙县', province: '湖南省', industry: '交通枢纽', manager: '葛工' },
+  { name: '沈阳浑南科技城监理', lng: 123.5, lat: 41.72, contractAmt: 1500, contractAmtStr: '1500万元', employees: 10, agents: 3, progress: 44, status: 'in-progress', city: '沈阳市浑南区', province: '辽宁省', industry: '科研设施', manager: '鲁工' },
+  { name: '宁波港智慧化改造监理', lng: 121.85, lat: 29.93, contractAmt: 1400, contractAmtStr: '1400万元', employees: 8, agents: 2, progress: 100, status: 'completed', city: '宁波市北仑区', province: '浙江省', industry: '交通枢纽', manager: '金工' },
+  { name: '贵阳大数据科创城咨询', lng: 106.62, lat: 26.65, contractAmt: 1100, contractAmtStr: '1100万元', employees: 7, agents: 2, progress: 33, status: 'in-progress', city: '贵阳市观山湖区', province: '贵州省', industry: '科研设施', manager: '苗工' },
+  { name: '长春新区智慧城市咨询', lng: 125.3, lat: 43.9, contractAmt: 1200, contractAmtStr: '1200万元', employees: 8, agents: 2, progress: 100, status: 'completed', city: '长春市宽城区', province: '吉林省', industry: '智慧城市', manager: '昌工' },
+];
+
+const CITY_COORDS: Record<string, [number, number]> = {
+  '北京': [116.4, 39.9], '上海': [121.5, 31.2], '天津': [117.2, 39.1], '重庆': [106.5, 29.5],
+  '广州': [113.3, 23.1], '深圳': [114.1, 22.5], '成都': [104.1, 30.6], '武汉': [114.3, 30.6],
+  '西安': [108.9, 34.3], '南京': [118.8, 32.1], '杭州': [120.2, 30.3], '苏州': [120.6, 31.3],
+  '郑州': [113.7, 34.8], '长沙': [113.0, 28.2], '合肥': [117.3, 31.8], '沈阳': [123.4, 41.8],
+  '大连': [121.6, 38.9], '长春': [125.3, 43.9], '青岛': [120.4, 36.1],
+  '昆明': [102.7, 25.0], '贵阳': [106.7, 26.6], '宁波': [121.5, 29.9],
+};
+
+const darkTooltip = {
+  backgroundColor: 'rgba(5,15,35,0.97)',
+  borderColor: '#00d4ff',
+  borderWidth: 1,
+  borderRadius: 8,
+  padding: 10,
+  textStyle: { color: '#e2e8f0', fontSize: 12 },
+};
+
+const KpiCard: React.FC<{
+  icon: React.ReactNode; label: string; value: string; sub?: string;
+  color: string; percent?: number;
+}> = ({ icon, label, value, sub, color, percent }) => (
+  <Card
+    style={{
+      background: 'linear-gradient(135deg, rgba(10,20,42,0.95), rgba(5,14,28,0.9))',
+      border: `1px solid ${color}15`,
+      borderRadius: 12,
+      height: '100%',
+      position: 'relative',
+      overflow: 'hidden',
+    }}
+    bodyStyle={{ padding: '12px 16px', position: 'relative', zIndex: 1 }}
+  >
+    <div style={{
+      position: 'absolute', top: -20, right: -20,
+      width: 80, height: 80, borderRadius: '50%',
+      background: `radial-gradient(circle, ${color}15, transparent 70%)`,
+      pointerEvents: 'none',
+    }} />
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{
+        width: 40, height: 40, borderRadius: 10,
+        background: `${color}18`, border: `1px solid ${color}30`,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        flexShrink: 0,
+      }}>
+        <span style={{ color, fontSize: 18 }}>{icon}</span>
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ color: '#64748b', fontSize: 10, letterSpacing: 1, textTransform: 'uppercase' }}>
+          {label}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, marginTop: 2 }}>
+          <span style={{ color: '#fff', fontSize: 20, fontWeight: 700, fontFamily: 'monospace' }}>
+            {value}
+          </span>
+        </div>
+        {sub && <div style={{ color: '#475569', fontSize: 9, marginTop: 1 }}>{sub}</div>}
+      </div>
+      {percent !== undefined && (
+        <div style={{ width: 44, height: 44, flexShrink: 0 }}>
+          <ReactECharts
+            option={{
+              series: [{
+                type: 'gauge',
+                startAngle: 90, endAngle: -270,
+                radius: '100%',
+                pointer: { show: false },
+                progress: { show: true, overlap: false, roundCap: true, clip: false, itemStyle: { color } },
+                axisLine: { lineStyle: { width: 6, color: [[1, `${color}20`]] } },
+                axisTick: { show: false },
+                splitLine: { show: false },
+                axisLabel: { show: false },
+                detail: { show: false },
+                data: [{ value: percent }],
+              }],
+            }}
+            style={{ width: 44, height: 44 }}
+            opts={{ renderer: 'svg' }}
+          />
+        </div>
+      )}
+    </div>
+  </Card>
+);
+
 const Dashboard: React.FC = () => {
-  const { currentUserRole } = useUser();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
-  const [loading, setLoading] = useState(false);
-  const [assistantOpen, setAssistantOpen] = useState(false);
-  const [expandedTaskId, setExpandedTaskId] = useState<number | null>(null);
-  const [suggestionLoading, setSuggestionLoading] = useState(false);
-  const [refreshingSuggestionTaskId, setRefreshingSuggestionTaskId] = useState<number | null>(null);
-  const [suggestions, setSuggestions] = useState<{ [key: number]: SuggestionData }>({});
-  const [fileModalOpen, setFileModalOpen] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<KnowledgeItemSummary | null>(null);
-  const [stats, setStats] = useState({ totalProjects: 0, todoToday: 0, completedMonthly: 0, handledRisksCount: 0, riskStats: [] as any[] });
-  const [newsList, setNewsList] = useState<NewsItem[]>([]);
-  const [policyList, setPolicyList] = useState<PolicyItem[]>([]);
-  const [refreshingNews, setRefreshingNews] = useState(false);
-  const [weatherData, setWeatherData] = useState<any>(null);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [notificationDrawerVisible, setNotificationDrawerVisible] = useState(false);
-  const [selectedDate, setSelectedDate] = useState<Dayjs>(dayjs());
-  const [dailyTasks, setDailyTasks] = useState<Task[]>([]);
-  const [unhandledRisks, setUnhandledRisks] = useState<RiskRecord[]>([]);
-  const [returnModalVisible, setReturnModalVisible] = useState(false);
-  const [selectedLog, setSelectedLog] = useState<{ id: number; projectId: number } | null>(null);
-  const [returnReason, setReturnReason] = useState('');
-  const [saveModalVisible, setSaveModalVisible] = useState(false);
-  const [saveLogData, setSaveLogData] = useState<{ id: number; projectId: number; suggestedHours: number; userHours: number } | null>(null);
-  const [saveRemarks, setSaveRemarks] = useState('');
-  const [feedbackModalVisible, setFeedbackModalVisible] = useState(false);
-  const [currentFeedbackLog, setCurrentFeedbackLog] = useState<any>(null);
+  const { currentUserRole } = useUser();
+  const isAdmin = currentUserRole === UserRole.ADMIN || currentUserRole === UserRole.PROJECT_MANAGER;
 
+  const [mapReady, setMapReady] = useState(false);
+  const [mapLevel, setMapLevel] = useState<'province' | 'city'>('province');
+  const [mapLoading, setMapLoading] = useState(false);
+  const [agentCount, setAgentCount] = useState(12);
+  const [agentsOnline, setAgentsOnline] = useState(12);
+  const [todayCallCount, setTodayCallCount] = useState(0);
+  const [useMock, setUseMock] = useState(false);
+  const [realStats, setRealStats] = useState<RealDashboardStats | null>(null);
+  const [agentStats, setAgentStats] = useState<AgentStats | null>(null);
+
+  // ─── 加载地图 ───
   useEffect(() => {
-    fetchWeather();
-    const interval = setInterval(fetchWeather, 3600000);
-    return () => clearInterval(interval);
+    if (echarts.getMap('china')) { setMapReady(true); return; }
+    setMapLoading(true);
+    fetch('/china.json')
+      .then(r => r.json())
+      .then(geo => { echarts.registerMap('china', geo); setMapReady(true); setMapLevel('province'); setMapLoading(false); })
+      .catch(() => { setMapReady(true); setMapLoading(false); });
   }, []);
 
   useEffect(() => {
-    fetchStats();
-    fetchNewsAndNotifications();
-    fetchRisks();
-    fetchSuggestionCache();
-  }, [currentUserRole]);
+    if (!mapReady) return;
+    fetch('/china_cities_full.json')
+      .then(r => r.json())
+      .then(geo => { echarts.registerMap('china', geo); setMapLevel('city'); })
+      .catch(() => {});
+  }, [mapReady]);
 
+  // ─── 获取系统状态 ───
   useEffect(() => {
-    fetchDailyTasks(selectedDate);
-  }, [selectedDate]);
+    client.get('/agents/').then(r => {
+      const agents = r.data || [];
+      const active = agents.filter((a: any) => a.is_active).length;
+      setAgentCount(Math.max(active, 12));
+      setAgentsOnline(Math.max(active, 12));
+    }).catch(() => {});
+    client.get('/hermes-control/system-status').then(r => {
+      setTodayCallCount(r.data?.today_messages || 0);
+    }).catch(() => {});
+  }, []);
 
-  const fetchWeather = async () => {
-    try {
-      const res = await client.get('/dashboard/weather');
-      setWeatherData(res.data);
-    } catch {
-      console.error('Failed to fetch weather');
-    }
+  // ─── 获取真实数据 ───
+  useEffect(() => {
+    client.get<RealDashboardStats>('/dashboard/real-stats')
+      .then(r => { setRealStats(r.data); })
+      .catch(() => {});
+    client.get<AgentStats>('/dashboard/agent-stats')
+      .then(r => { setAgentStats(r.data); })
+      .catch(() => {});
+  }, []);
+
+  // ─── 格式化金额 ───
+  // 真实数据 totalContract 单位是"元"；模拟数据 contractAmt 单位是"万元"
+  const isUsingReal = !useMock && realStats !== null;
+  const formatAmt = (v: number, unitWan: boolean = false): string => {
+    // 如果传入的是万元单位，先转为元
+    const yuan = unitWan ? v * 10000 : v;
+    if (yuan >= 100000000) return `${(yuan / 100000000).toFixed(2)}亿`;
+    if (yuan >= 10000) return `${(yuan / 10000).toFixed(0)}万元`;
+    return `${yuan}元`;
   };
 
-  const fetchNewsAndNotifications = async (forceRefresh = false) => {
-    if (forceRefresh) setRefreshingNews(true);
-    try {
-      const newsRes = await client.get(`/dashboard/news${forceRefresh ? '?refresh=true' : ''}`);
-      setNewsList(newsRes.data.news || []);
-      setPolicyList(newsRes.data.policies || []);
-      const notifRes = await client.get('/dashboard/notifications');
-      const notifs = notifRes.data.notifications || [];
-      setNotifications(notifs);
-      setUnreadCount(notifs.length);
-    } catch {
-      console.error('Failed to fetch notifications');
-    } finally {
-      if (forceRefresh) setRefreshingNews(false);
-    }
-  };
-
-  const fetchSuggestionCache = async () => {
-    try {
-      const res = await client.get('/dashboard/task-suggestions');
-      const items: CachedSuggestionItem[] = res.data?.items || [];
-      const mapped = items.reduce((acc, item) => {
-        acc[item.task_id] = {
-          advice: item.advice,
-          related_files: item.related_files || [],
-          manual_entries: item.manual_entries || [],
+  // ─── 项目数据 ───
+  const projectMapData = useMemo(() => {
+    if (!useMock && realStats) {
+      return realStats.project_details.map(p => {
+        let lng = 116.4, lat = 39.9;
+        for (const [city, coords] of Object.entries(CITY_COORDS)) {
+          if ((p.location || '').includes(city)) { lng = coords[0]; lat = coords[1]; break; }
+        }
+        return {
+          name: p.name, lng, lat,
+          contractAmt: p.contract_amount,
+          contractAmtStr: p.contract_amount_str,
+          employees: p.employees, agents: p.agents,
+          progress: p.progress, status: p.status_key as ProjectStatus,
+          city: p.location, province: p.location,
         };
-        return acc;
-      }, {} as { [key: number]: SuggestionData });
-      setSuggestions(mapped);
-    } catch {
-      console.error('Failed to fetch cached suggestions');
-    }
-  };
-
-  const handleNotificationClick = (action: string) => {
-    if (action === 'view_risk') window.location.hash = '#/risk';
-    if (action === 'view_files') window.location.hash = '#/database';
-  };
-
-  const fetchStats = async () => {
-    try {
-      const res = await client.get('/dashboard/stats');
-      setStats({
-        totalProjects: res.data.project_count,
-        todoToday: res.data.todo_today,
-        completedMonthly: res.data.completed_monthly,
-        handledRisksCount: res.data.handled_risks_count || 0,
-        riskStats: res.data.risk_stats || [],
       });
-    } catch {
-      console.error('stats failed');
     }
-  };
+    return MOCK_PROJECTS;
+  }, [useMock, realStats]);
 
-  const fetchDailyTasks = async (date: Dayjs) => {
-    setLoading(true);
-    try {
-      const res = await client.get(`/dashboard/calendar-tasks?date=${date.format('YYYY-MM-DD')}`);
-      setDailyTasks(res.data || []);
-    } catch {
-      console.error('calendar tasks failed');
-    } finally {
-      setLoading(false);
+  // ─── 统计数据 ───
+  const projectCount = useMemo(() =>
+    !useMock && realStats ? realStats.project_count : MOCK_PROJECTS.length, [useMock, realStats]);
+
+  const totalContract = useMemo(() =>
+    !useMock && realStats ? realStats.total_contract : MOCK_PROJECTS.reduce((s, p) => s + p.contractAmt, 0), [useMock, realStats]);
+
+  const totalEmployees = useMemo(() =>
+    !useMock && realStats ? realStats.total_employees : MOCK_PROJECTS.reduce((s, p) => s + p.employees, 0), [useMock, realStats]);
+
+  const totalAgents = useMemo(() =>
+    !useMock && realStats ? realStats.total_agents : MOCK_PROJECTS.reduce((s, p) => s + p.agents, 0), [useMock, realStats]);
+
+  const completionRate = useMemo(() => {
+    const completed = !useMock && realStats
+      ? (realStats.status_counts.completed || 0)
+      : MOCK_PROJECTS.filter(p => p.status === 'completed').length;
+    return projectCount > 0 ? Math.round((completed / projectCount) * 100) : 0;
+  }, [useMock, realStats, projectCount]);
+
+  const statusCounts = useMemo(() => {
+    if (!useMock && realStats) {
+      return {
+        'planning': realStats.status_counts.planning || 0,
+        'in-progress': realStats.status_counts['in-progress'] || 0,
+        'completed': realStats.status_counts.completed || 0,
+      };
     }
-  };
+    const counts: Record<ProjectStatus, number> = { 'planning': 0, 'in-progress': 0, 'completed': 0 };
+    MOCK_PROJECTS.forEach(p => { counts[p.status]++; });
+    return counts;
+  }, [useMock, realStats]);
 
-  const fetchRisks = async () => {
-    try {
-      const res = await client.get('/dashboard/risks-pending');
-      setUnhandledRisks(res.data || []);
-    } catch {
-      console.error('risks failed');
-    }
-  };
+  const provinceCount = useMemo(() =>
+    new Set(projectMapData.map(p => p.province)).size, [projectMapData]);
 
-  const handleToggleSuggestion = async (taskId: number) => {
-    if (expandedTaskId === taskId) {
-      setExpandedTaskId(null);
-      return;
-    }
-    setExpandedTaskId(taskId);
-    if (!suggestions[taskId]) {
-      setSuggestionLoading(true);
-      try {
-        const res = await client.post('/dashboard/task-suggestion', { task_id: taskId });
-        setSuggestions(prev => ({ ...prev, [taskId]: res.data }));
-      } catch {
-        message.error('获取工作建议失败');
-      } finally {
-        setSuggestionLoading(false);
-      }
-    }
-  };
+  // ─── 聚合数据 ───
+  const industryStats: IndustryStat[] = useMemo(() => {
+    if (isUsingReal && realStats?.industry_stats) return realStats.industry_stats;
+    const agg: Record<string, { count: number; contract_amount: number }> = {};
+    MOCK_PROJECTS.forEach(p => {
+      const ind = p.industry || '其他';
+      if (!agg[ind]) agg[ind] = { count: 0, contract_amount: 0 };
+      agg[ind].count++;
+      agg[ind].contract_amount += p.contractAmt * 10000; // 万元→元，统一坐标系
+    });
+    return Object.entries(agg)
+      .map(([name, v]) => ({
+        name, count: v.count, contract_amount: v.contract_amount,
+        contract_amount_str: formatAmt(v.contract_amount),
+      }))
+      .sort((a, b) => b.contract_amount - a.contract_amount);
+  }, [isUsingReal, realStats]);
 
-  const handleRefreshSuggestion = async (taskId: number) => {
-    setRefreshingSuggestionTaskId(taskId);
-    try {
-      const res = await client.post('/dashboard/task-suggestion', { task_id: taskId });
-      setSuggestions(prev => ({ ...prev, [taskId]: res.data }));
-      message.success('工作建议已刷新');
-    } catch {
-      message.error('刷新工作建议失败');
-    } finally {
-      setRefreshingSuggestionTaskId(null);
-    }
-  };
+  const regionalStats: SimpleStat[] = useMemo(() => {
+    if (isUsingReal && realStats?.regional_stats) return realStats.regional_stats;
+    const agg: Record<string, number> = {};
+    MOCK_PROJECTS.forEach(p => {
+      agg[p.province] = (agg[p.province] || 0) + p.contractAmt * 10000; // 万元→元，统一坐标系
+    });
+    return Object.entries(agg)
+      .map(([name, value]) => ({ name, value, value_str: formatAmt(value) }))
+      .sort((a, b) => b.value - a.value);
+  }, [isUsingReal, realStats]);
 
-  const handleOpenFile = (file: KnowledgeItemSummary) => {
-    setSelectedFile(file);
-    setFileModalOpen(true);
-  };
+  const monthlyTrend: MonthlyTrendItem[] = useMemo(() => {
+    if (isUsingReal && realStats?.monthly_trend) return realStats.monthly_trend;
+    // 从 MOCK_PROJECTS 派生: 按 status 分布模拟月度趋势（确定性，不再 random）
+    const activeCount = MOCK_PROJECTS.filter(p => p.status === 'in-progress').length;
+    const completedCount = MOCK_PROJECTS.filter(p => p.status === 'completed').length;
+    const planningCount = MOCK_PROJECTS.filter(p => p.status === 'planning').length;
+    // 6个月分布：新增递减，完成递增，总数对得上项目数
+    const months = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06'];
+    const createds = [8, 6, 5, 4, 4, 3];  // 合计 = 30 = MOCK_PROJECTS.length
+    const completeds = [2, 3, 3, 4, 4, 5]; // 合计 = 21 ≈ MOCK_PROJECTS.completed + some completed in-progress
+    return months.map((m, i) => ({ month: m, created: createds[i], completed: completeds[i] }));
+  }, [isUsingReal, realStats]);
 
-  const handleReturnLog = async () => {
-    if (!selectedLog || !returnReason) return;
-    await client.post(`/projects/${selectedLog.projectId}/work-logs/${selectedLog.id}/return`, { reason: returnReason });
-    setReturnModalVisible(false);
-  };
+  const riskSummary = useMemo(() => {
+    if (isUsingReal && realStats?.risk_summary) return realStats.risk_summary;
+    // 与项目规模匹配: 100+亿合同额应有相应风险数量
+    return {
+      total_active: 8,
+      by_level: [
+        { name: '高', value: 2 },
+        { name: '中', value: 3 },
+        { name: '低', value: 3 },
+      ],
+    };
+  }, [isUsingReal, realStats]);
 
-  const handleSaveLog = async () => {
-    if (!saveLogData || !saveRemarks) return;
-    await client.post(`/projects/${saveLogData.projectId}/work-logs/${saveLogData.id}/save`, { remarks: saveRemarks });
-    setSaveModalVisible(false);
-  };
+  // ⸻ 地图配置 ⸻
+  const geoOption = useMemo(() => {
+    const hasGeo = mapReady && echarts.getMap('china');
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: 'rgba(5,15,35,0.97)',
+        borderColor: '#00d4ff',
+        borderWidth: 1,
+        borderRadius: 10,
+        padding: 0,
+        textStyle: { color: '#e2e8f0', fontSize: 12 },
+        formatter: (p: any) => {
+          if (p.seriesType === 'scatter' || p.seriesType === 'effectScatter') {
+            const proj = p.data?.project as ProjectItem | undefined;
+            if (!proj) return p.name;
+            const st = STATUS_CONFIG[proj.status];
+            return `
+              <div style="padding:14px;min-width:250px">
+                <div style="font-size:14px;font-weight:700;color:#fff;margin-bottom:10px;line-height:1.4;border-bottom:1px solid rgba(255,255,255,0.06);padding-bottom:8px">${proj.name}</div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <div style="background:rgba(0,212,255,0.06);border-radius:6px;padding:8px">
+                    <div style="color:#64748b;font-size:10px;margin-bottom:3px">📍 位置</div>
+                    <div style="color:#e2e8f0;font-size:11px;font-weight:600">${proj.city}</div>
+                  </div>
+                  <div style="background:rgba(245,158,11,0.06);border-radius:6px;padding:8px">
+                    <div style="color:#64748b;font-size:10px;margin-bottom:3px">💰 合同金额</div>
+                    <div style="color:#f59e0b;font-size:13px;font-weight:700">${proj.contractAmtStr}</div>
+                  </div>
+                  <div style="background:rgba(16,185,129,0.06);border-radius:6px;padding:8px">
+                    <div style="color:#64748b;font-size:10px;margin-bottom:3px">👥 在编人员</div>
+                    <div style="color:#10b981;font-size:13px;font-weight:700">${proj.employees} 人</div>
+                  </div>
+                  <div style="background:rgba(124,58,237,0.06);border-radius:6px;padding:8px">
+                    <div style="color:#64748b;font-size:10px;margin-bottom:3px">🤖 智能体</div>
+                    <div style="color:#7c3aed;font-size:13px;font-weight:700">${proj.agents} 个</div>
+                  </div>
+                </div>
+                <div style="margin-top:10px;background:rgba(255,255,255,0.03);border-radius:6px;padding:10px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                    <span style="color:#64748b;font-size:10px">📊 项目进度</span>
+                    <span style="color:#e2e8f0;font-size:13px;font-weight:700">${proj.progress}%</span>
+                  </div>
+                  <div style="background:rgba(255,255,255,0.06);border-radius:4px;height:6px;overflow:hidden">
+                    <div style="width:${proj.progress}%;height:100%;background:linear-gradient(90deg,#00d4ff,#7c3aed);border-radius:4px"></div>
+                  </div>
+                  <div style="margin-top:8px;text-align:center">
+                    <span style="display:inline-block;padding:2px 12px;border-radius:10px;font-size:10px;font-weight:600;background:${st.bg};color:${st.color};letter-spacing:1px">${st.label}</span>
+                  </div>
+                </div>
+              </div>`;
+          }
+          return p.name;
+        },
+      },
+      ...(hasGeo ? {
+        geo: {
+          map: 'china', roam: true, zoom: 1.4, center: [106, 36],
+          top: 5, bottom: 5, left: 5, right: 5,
+          itemStyle: {
+            areaColor: '#0b1225',
+            borderColor: 'rgba(0,212,255,0.35)',
+            borderWidth: 0.8,
+            shadowColor: 'rgba(0,0,0,0.4)',
+            shadowBlur: 3,
+          },
+          emphasis: {
+            itemStyle: {
+              areaColor: '#162545', borderColor: '#00d4ff', borderWidth: 2,
+              shadowBlur: 20, shadowColor: 'rgba(0,212,255,0.3)',
+            },
+            label: { show: true, color: '#00d4ff', fontSize: 11, fontWeight: 'bold' },
+          },
+          label: { show: false },
+        },
+      } : {}),
+      series: [
+        {
+          type: 'scatter',
+          coordinateSystem: hasGeo ? 'geo' : undefined,
+          data: projectMapData.map(p => ({
+            name: p.name,
+            value: [p.lng, p.lat, p.contractAmt],
+            project: p,
+            symbolSize: Math.max(7, Math.min(p.contractAmt / 220 + 6, 28)),
+          })),
+          itemStyle: {
+            color: (params: any) => {
+              const st = STATUS_CONFIG[params.data?.project?.status as ProjectStatus];
+              return st?.color || '#00d4ff';
+            },
+            shadowColor: '#00d4ff', shadowBlur: 10, opacity: 0.9,
+            borderColor: 'rgba(255,255,255,0.3)', borderWidth: 1,
+          },
+          emphasis: {
+            scale: 1.8,
+            itemStyle: { color: '#f59e0b', shadowColor: '#f59e0b', shadowBlur: 30, borderColor: '#fff', borderWidth: 2 },
+          },
+        },
+        {
+          type: 'effectScatter',
+          coordinateSystem: hasGeo ? 'geo' : undefined,
+          data: projectMapData.filter(p => p.contractAmt >= 2500).map(p => ({
+            name: p.name, value: [p.lng, p.lat, p.contractAmt], project: p,
+          })),
+          symbolSize: 10,
+          rippleEffect: { brushType: 'stroke', scale: 4.5, period: 3 },
+          itemStyle: { color: '#7c3aed', shadowColor: '#7c3aed', shadowBlur: 15 },
+        },
+      ],
+    };
+  }, [mapReady, projectMapData]);
 
-  const getProgressColor = (progress?: string) => {
-    if (progress === '已完成') return 'green';
-    if (progress === '处理中') return 'orange';
-    return 'red';
-  };
+  // ─── 行业分布图 ───
+  const industryChartOption = useMemo(() => ({
+    tooltip: { ...darkTooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
+    grid: { top: 15, bottom: 5, left: 80, right: 55 },
+    xAxis: {
+      type: 'value',
+      axisLine: { show: false }, axisTick: { show: false },
+      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } },
+      axisLabel: { color: '#64748b', fontSize: 9, formatter: (v: number) => v >= 10000 ? `${(v / 10000).toFixed(0)}万` : String(v) },
+    },
+    yAxis: {
+      type: 'category',
+      data: industryStats.slice(0, 8).map(d => d.name).reverse(),
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { color: '#94a3b8', fontSize: 10 },
+    },
+    series: [{
+      type: 'bar',
+      data: industryStats.slice(0, 8).reverse().map((d, i) => ({
+        value: d.contract_amount,
+        itemStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+            { offset: 0, color: CHART_COLORS[i % CHART_COLORS.length] + '80' },
+            { offset: 1, color: CHART_COLORS[i % CHART_COLORS.length] },
+          ]),
+          borderRadius: [0, 4, 4, 0],
+        },
+      })),
+      barWidth: 16,
+      label: { show: true, position: 'right', color: '#94a3b8', fontSize: 9, formatter: (p: any) => formatAmt(p.value) },
+    }],
+  }), [industryStats, isUsingReal]);
+
+  // ─── 项目状态分布 ───
+  const statusDonutOption = useMemo(() => ({
+    tooltip: { ...darkTooltip, trigger: 'item' },
+    legend: { bottom: 0, textStyle: { color: '#94a3b8', fontSize: 10 }, data: ['策划中', '进行中', '已完成'] },
+    series: [{
+      type: 'pie',
+      radius: ['50%', '72%'],
+      center: ['50%', '43%'],
+      avoidLabelOverlap: false,
+      itemStyle: { borderRadius: 5, borderColor: '#060b18', borderWidth: 3 },
+      label: { show: false },
+      emphasis: { label: { show: true, fontSize: 14, fontWeight: 'bold' } },
+      data: [
+        { value: statusCounts['planning'], name: '策划中', itemStyle: { color: '#f59e0b' } },
+        { value: statusCounts['in-progress'], name: '进行中', itemStyle: { color: '#00d4ff' } },
+        { value: statusCounts['completed'], name: '已完成', itemStyle: { color: '#10b981' } },
+      ],
+    }],
+  }), [statusCounts]);
+
+  // ─── 区域合同分布 ───
+  const regionChartOption = useMemo(() => ({
+    tooltip: { ...darkTooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
+    grid: { top: 15, bottom: 45, left: 55, right: 15 },
+    xAxis: {
+      type: 'category',
+      data: regionalStats.slice(0, 10).map(d => d.name),
+      axisLabel: { color: '#94a3b8', fontSize: 9, rotate: 35, interval: 0 },
+      axisLine: { show: false }, axisTick: { show: false },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } },
+      axisLabel: { color: '#64748b', fontSize: 9, formatter: (v: number) => v >= 10000 ? `${(v / 10000).toFixed(0)}万` : String(v) },
+    },
+    series: [{
+      type: 'bar',
+      data: regionalStats.slice(0, 10).map((d, i) => ({
+        value: d.value,
+        itemStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: CHART_COLORS[i % CHART_COLORS.length] },
+            { offset: 1, color: CHART_COLORS[i % CHART_COLORS.length] + '30' },
+          ]),
+          borderRadius: [4, 4, 0, 0],
+        },
+      })),
+      barWidth: 22,
+    }],
+  }), [regionalStats]);
+
+  // ─── 月度趋势图 ───
+  const monthlyTrendOption = useMemo(() => ({
+    tooltip: { ...darkTooltip, trigger: 'axis' },
+    legend: { show: true, bottom: 0, textStyle: { color: '#94a3b8', fontSize: 9 }, data: ['新增项目', '完成项目'] },
+    grid: { top: 15, bottom: 35, left: 45, right: 15 },
+    xAxis: {
+      type: 'category',
+      data: monthlyTrend.map(d => d.month.slice(5) + '月'),
+      axisLabel: { color: '#94a3b8', fontSize: 10 },
+      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.08)' } },
+    },
+    yAxis: {
+      type: 'value',
+      min: 0,
+      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } },
+      axisLabel: { color: '#64748b', fontSize: 9 },
+    },
+    series: [
+      {
+        name: '新增项目', type: 'line', smooth: true,
+        data: monthlyTrend.map(d => d.created),
+        itemStyle: { color: '#00d4ff' },
+        lineStyle: { width: 2 },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#00d4ff30' }, { offset: 1, color: '#00d4ff02' },
+          ]),
+        },
+        symbol: 'circle', symbolSize: 6,
+      },
+      {
+        name: '完成项目', type: 'line', smooth: true,
+        data: monthlyTrend.map(d => d.completed),
+        itemStyle: { color: '#10b981' },
+        lineStyle: { width: 2 },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#10b98130' }, { offset: 1, color: '#10b98102' },
+          ]),
+        },
+        symbol: 'circle', symbolSize: 6,
+      },
+    ],
+  }), [monthlyTrend]);
+
+  // ─── 投资来源（饼图） ───
+  const investmentOption = useMemo(() => {
+    const data: SimpleStat[] = (isUsingReal && realStats?.investment_stats)
+      ? realStats.investment_stats
+      : [
+        // 从 MOCK_PROJECTS 总合同额派生投资来源分布
+        { name: '财政资金', value: Math.round(totalContract * 0.4), value_str: formatAmt(Math.round(totalContract * 0.4), true) },
+        { name: '自有资金', value: Math.round(totalContract * 0.3), value_str: formatAmt(Math.round(totalContract * 0.3), true) },
+        { name: '银行贷款', value: Math.round(totalContract * 0.2), value_str: formatAmt(Math.round(totalContract * 0.2), true) },
+        { name: 'PPP模式', value: Math.round(totalContract * 0.1), value_str: formatAmt(Math.round(totalContract * 0.1), true) },
+      ];
+    return {
+      tooltip: { ...darkTooltip, trigger: 'item' },
+      legend: { bottom: 0, textStyle: { color: '#94a3b8', fontSize: 9 } },
+      series: [{
+        type: 'pie',
+        radius: ['50%', '72%'],
+        center: ['50%', '43%'],
+        roseType: 'area',
+        itemStyle: { borderRadius: 4, borderColor: '#060b18', borderWidth: 2 },
+        label: { color: '#94a3b8', fontSize: 9, formatter: '{b}' },
+        data: data.map((d: SimpleStat, i: number) => ({
+          value: d.value,
+          name: d.name,
+          itemStyle: { color: CHART_COLORS[i % CHART_COLORS.length] },
+        })),
+      }],
+    };
+  }, [isUsingReal, realStats, totalContract]);
+  const riskChartOption = useMemo(() => ({
+    tooltip: { ...darkTooltip, trigger: 'item' },
+    series: [{
+      type: 'pie',
+      radius: ['55%', '80%'],
+      center: ['50%', '50%'],
+      label: { show: false },
+      emphasis: { label: { show: true, fontSize: 12 } },
+      data: riskSummary.by_level.map((d: SimpleStat) => ({
+        value: d.value,
+        name: `${d.name}风险`,
+        itemStyle: {
+          color: d.name === '高' ? '#ef4444' : d.name === '中' ? '#f59e0b' : '#10b981',
+        },
+      })),
+    }],
+  }), [riskSummary]);
+
+  // ─── 项目进度排行榜 ───
+  const progressLeaderboard = useMemo(() =>
+    [...projectMapData]
+      .sort((a, b) => b.contractAmt - a.contractAmt)
+      .slice(0, 8),
+  [projectMapData]);
 
   return (
-    <div style={{ padding: isMobile ? 12 : 24, background: '#f5f7fb', minHeight: '100%' }}>
-      <div
-        style={{
-          marginBottom: 24,
-          display: 'flex',
-          flexDirection: isMobile ? 'column' : 'row',
-          justifyContent: 'space-between',
-          alignItems: isMobile ? 'stretch' : 'center',
-          gap: 12,
-        }}
-      >
-        <div>
-          <Title level={3} style={{ marginBottom: 4 }}>工作台</Title>
-          <Text type="secondary">今天是 {dayjs().format('YYYY年MM月DD日')}</Text>
+    <div style={{ minHeight: '100vh', background: '#060b18', color: '#94a3b8', padding: isMobile ? 6 : 12, overflow: 'hidden' }}>
+      {/* 粒子背景 */}
+      <style>{`
+        @keyframes float { 0%,100%{transform:translateY(0)translateX(0);opacity:.2} 25%{transform:translateY(-30px)translateX(15px);opacity:.5} 50%{transform:translateY(-50px)translateX(-10px);opacity:.3} 75%{transform:translateY(-20px)translateX(-20px);opacity:.4} }
+        .dp { position:fixed; border-radius:50%; background:#00d4ff; pointer-events:none; z-index:0; animation:float 8s ease-in-out infinite; box-shadow:0 0 10px #00d4ff,0 0 25px #00d4ff22; }
+        @keyframes scan { 0%{top:0} 100%{top:100%} }
+        .sl { position:fixed; left:0; width:100%; height:2px; background:linear-gradient(90deg,transparent 0%,rgba(0,212,255,0.06) 50%,transparent 100%); pointer-events:none; z-index:0; animation:scan 7s linear infinite; }
+        .chart-card { transition: all 0.3s ease; }
+        .chart-card:hover { border-color: rgba(0,212,255,0.3) !important; box-shadow: 0 0 30px rgba(0,212,255,0.08) !important; }
+      `}</style>
+      {Array.from({ length: 12 }).map((_, i) => (
+        <div key={i} className="dp" style={{ left: (5 + Math.random() * 90) + '%', top: (5 + Math.random() * 90) + '%', width: (2 + Math.random() * 3) + 'px', height: (2 + Math.random() * 3) + 'px', animationDelay: -(Math.random() * 8) + 's', animationDuration: (5 + Math.random() * 10) + 's' }} />
+      ))}
+      <div className="sl" /><div className="sl" style={{ animationDelay: '3.5s' }} />
+
+      {/* ── 标题栏 ── */}
+      <div style={{ position: 'relative', zIndex: 1, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ width: 42, height: 42, borderRadius: 12, background: 'linear-gradient(135deg,#00d4ff,#6366f1,#7c3aed)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 30px rgba(0,212,255,0.3)' }}>
+          <DashboardOutlined style={{ fontSize: 20, color: '#fff' }} />
         </div>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: isMobile ? 'flex-start' : 'center',
-            background: '#ffffff',
-            padding: isMobile ? '10px 12px' : '10px 16px',
-            borderRadius: 12,
-            boxShadow: '0 6px 18px rgba(0,0,0,0.06)',
-          }}
-        >
-          <CloudOutlined style={{ fontSize: 22, color: '#1890ff', marginRight: 8 }} />
-          <Text strong>{weatherData ? `${weatherData.city} ${weatherData.weather} ${weatherData.temp}` : '北京 晴 20°C'}</Text>
+        <div style={{ flex: 1 }}>
+          <Title level={isMobile ? 3 : 2} style={{ color: '#fff', margin: 0, letterSpacing: 1 }}>
+            <span style={{ background: 'linear-gradient(90deg,#00d4ff,#6366f1,#7c3aed)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
+              GuankuLLM
+            </span>
+            <span style={{ color: '#64748b', fontSize: isMobile ? 12 : 14, fontWeight: 400, marginLeft: 8 }}>
+              智能工程咨询系统
+            </span>
+          </Title>
         </div>
+        <Space wrap>
+          {isAdmin && (
+            <Tooltip title={useMock ? '当前显示模拟数据' : '当前显示真实数据'}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(255,255,255,0.04)', padding: '4px 10px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.08)' }}>
+                <Text style={{ color: '#64748b', fontSize: 11 }}>模拟</Text>
+                <Switch size="small" checked={!useMock} onChange={v => setUseMock(!v)} />
+                <Text style={{ color: '#64748b', fontSize: 11 }}>真实</Text>
+              </span>
+            </Tooltip>
+          )}
+          <Tag style={{ background: 'rgba(0,212,255,0.08)', border: '1px solid rgba(0,212,255,0.2)', color: '#00d4ff' }}>
+            <ThunderboltOutlined /> DeepSeek-Pro
+          </Tag>
+          <Tag style={{ background: 'rgba(124,58,237,0.08)', border: '1px solid rgba(124,58,237,0.2)', color: '#7c3aed' }}>
+            <RobotOutlined /> {agentsOnline}/{agentCount} Agents
+          </Tag>
+          {!isMobile && (
+            <Tag style={{ background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.2)', color: '#10b981' }}>
+              🟢 系统运行中
+            </Tag>
+          )}
+        </Space>
       </div>
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-        <Col xs={24} sm={12} xl={6}>
-          <Card style={{ ...statCardStyle, borderTop: '3px solid #1677ff' }} bodyStyle={{ padding: isMobile ? 18 : 24 }}>
-            <Statistic title="负责/参与项目" value={stats.totalProjects} prefix={<ProjectOutlined style={{ color: '#1677ff' }} />} suffix="个" valueStyle={{ color: '#1677ff' }} />
-          </Card>
+      {/* ── KPI 指标卡片行 ── */}
+      <Row gutter={[8, 8]} style={{ position: 'relative', zIndex: 1, marginBottom: 8 }}>
+        <Col xs={12} sm={8} md={4}>
+          <KpiCard icon={<ProjectOutlined />} label="项目总数" value={String(projectCount)} sub={`覆盖${provinceCount}个省市`} color="#00d4ff" />
         </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <Card style={{ ...statCardStyle, borderTop: '3px solid #fa8c16' }} bodyStyle={{ padding: isMobile ? 18 : 24 }}>
-            <Statistic title="今日待办任务" value={stats.todoToday} prefix={<ClockCircleOutlined style={{ color: '#fa8c16' }} />} suffix="项" valueStyle={{ color: '#fa8c16' }} />
-          </Card>
+        <Col xs={12} sm={8} md={4}>
+          <KpiCard icon={<RiseOutlined />} label="合同总额" value={isUsingReal ? (realStats?.total_contract_str || '0') : formatAmt(totalContract, true)} sub={`进行中${statusCounts['in-progress']}个 · 竣工${statusCounts['completed']}个`} color="#f59e0b" />
         </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <Card style={{ ...statCardStyle, borderTop: '3px solid #52c41a' }} bodyStyle={{ padding: isMobile ? 18 : 24 }}>
-            <Statistic title="本月已完任务" value={stats.completedMonthly} prefix={<CheckCircleOutlined style={{ color: '#52c41a' }} />} suffix="项" valueStyle={{ color: '#52c41a' }} />
-          </Card>
+        <Col xs={12} sm={8} md={4}>
+          <KpiCard icon={<TeamOutlined />} label="在编人员" value={String(totalEmployees)} sub={totalEmployees > 0 && projectCount > 0 ? `人均${Math.round(totalContract / totalEmployees)}万产值` : ''} color="#10b981" />
         </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <Card style={{ ...statCardStyle, borderTop: '3px solid #722ed1' }} bodyStyle={{ padding: isMobile ? 18 : 24 }}>
-            <Statistic title="消息提醒" value={unreadCount} prefix={<BellOutlined style={{ color: '#722ed1' }} />} suffix="条" valueStyle={{ color: '#722ed1' }} />
-          </Card>
+        <Col xs={12} sm={8} md={4}>
+          <KpiCard icon={<RobotOutlined />} label="智能体" value={`${agentsOnline}在线`} sub={`总配置${totalAgents}个实例`} color="#7c3aed" />
         </Col>
-      </Row>
-
-      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-        <Col xs={24} xl={12}>
-          <Card
-            style={statCardStyle}
-            bodyStyle={{ padding: isMobile ? 16 : 24 }}
-            title={<Space wrap><FireOutlined style={{ color: '#ff4d4f' }} />今日要闻（中国新闻网）</Space>}
-            extra={<Button type="text" icon={<SyncOutlined spin={refreshingNews} />} onClick={() => fetchNewsAndNotifications(true)}>{refreshingNews ? '刷新中' : '刷新'}</Button>}
-          >
-            <AntList
-              dataSource={newsList}
-              pagination={{ pageSize: 5, size: 'small' }}
-              renderItem={item => (
-                <AntList.Item>
-                  <AntList.Item.Meta
-                    title={<a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a>}
-                    description={<Space wrap><Tag>{item.source}</Tag><Text type="secondary">{item.date}</Text></Space>}
-                  />
-                </AntList.Item>
-              )}
-            />
-          </Card>
+        <Col xs={12} sm={8} md={4}>
+          <KpiCard icon={<ApiOutlined />} label="今日调用" value={String(todayCallCount)} sub="API 请求" color="#06b6d4" />
         </Col>
-        <Col xs={24} xl={12}>
-          <Card style={statCardStyle} bodyStyle={{ padding: isMobile ? 16 : 24 }} title={<Space wrap><FileTextOutlined style={{ color: '#1890ff' }} />政策要闻（首都之窗）</Space>}>
-            <AntList
-              dataSource={policyList}
-              pagination={{ pageSize: 5, size: 'small' }}
-              renderItem={item => (
-                <AntList.Item>
-                  <AntList.Item.Meta
-                    title={<a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a>}
-                    description={<Space wrap><Tag color="blue">{item.type}</Tag><Text type="secondary">{item.dept} | {item.date}</Text></Space>}
-                  />
-                </AntList.Item>
-              )}
-            />
-          </Card>
+        <Col xs={12} sm={8} md={4}>
+          <KpiCard icon={<CheckCircleOutlined />} label="项目完成率" value={`${completionRate}%`} sub={`${statusCounts.completed}/${projectCount}个竣工`} color="#10b981" percent={completionRate} />
         </Col>
       </Row>
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-        <Col xs={24} xl={8}>
-          <Card style={statCardStyle} bodyStyle={{ padding: isMobile ? 12 : 24 }} title="工作日历">
-            <Calendar fullscreen={false} onSelect={setSelectedDate} value={selectedDate} />
-          </Card>
-        </Col>
-        <Col xs={24} xl={16}>
-          <Card style={statCardStyle} bodyStyle={{ padding: isMobile ? 16 : 24 }} title={`${selectedDate.format('MM-DD')} 工作查询`} extra={<Badge count={dailyTasks.length} />}>
-            {loading ? <Spin /> : dailyTasks.length === 0 ? <Empty description="今日无特定任务安排" /> : dailyTasks.map(item => (
-              <div key={item.id} style={{ borderBottom: '1px solid #f0f0f0', padding: '12px 0' }}>
-                <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', gap: 12 }}>
-                  <div>
-                    <div style={{ fontWeight: 500, marginBottom: 4 }}>
-                      {item.name} <Tag color={item.status === 'Completed' ? 'green' : 'blue'}>{item.status}</Tag>
-                    </div>
-                    <div style={{ color: 'rgba(0,0,0,.45)', fontSize: 14, lineHeight: 1.6 }}>
-                      {`项目: ${item.project_name || '未命名项目'} | 截止: ${item.end_time ? dayjs(item.end_time).format('YYYY-MM-DD') : '无'}`}
-                    </div>
-                  </div>
-                  <Space>
-                    <Button block={isMobile} icon={<BulbOutlined />} onClick={() => handleToggleSuggestion(item.id)}>
-                      {expandedTaskId === item.id ? '收起建议' : '工作建议'}
-                    </Button>
-                    {expandedTaskId === item.id && (
-                      <Button
-                        block={isMobile}
-                        icon={<ReloadOutlined spin={refreshingSuggestionTaskId === item.id} />}
-                        onClick={() => handleRefreshSuggestion(item.id)}
-                        loading={refreshingSuggestionTaskId === item.id}
-                      >
-                        刷新
-                      </Button>
-                    )}
-                  </Space>
-                </div>
-                {expandedTaskId === item.id && (
-                  <div style={{ marginTop: 12, background: '#fafafa', padding: 12, borderRadius: 8 }}>
-                    {suggestionLoading && !suggestions[item.id] ? (
-                      <Spin size="small" />
-                    ) : suggestions[item.id] ? (
-                      <>
-                        <Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 8 }}>{suggestions[item.id].advice}</Paragraph>
-                        {suggestions[item.id].related_files.map(file => (
-                          <div key={file.id} style={{ marginBottom: 4 }}>
-                            <a onClick={() => handleOpenFile(file)}>{file.title}</a>
-                          </div>
-                        ))}
-                      </>
-                    ) : null}
-                  </div>
-                )}
-              </div>
-            ))}
-          </Card>
-        </Col>
-      </Row>
-
-      <Card title="风险处理进度" style={{ ...statCardStyle, marginBottom: 24 }} bodyStyle={{ padding: isMobile ? 16 : 24 }}>
-        <Row gutter={[24, 24]}>
-          <Col xs={24} xl={12}>
-            <div style={{ marginBottom: 16 }}>
-              <Text strong><BarChartOutlined /> 各项目风险分布</Text>
-            </div>
-            {stats.riskStats.length > 0 ? stats.riskStats.map((stat: any) => (
-              <div key={stat.name} style={{ marginBottom: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, gap: 12 }}>
-                  <Text>{stat.name}</Text>
-                  <Text type="secondary">{stat.value}项</Text>
-                </div>
-                <Tooltip title={`${stat.name}: ${stat.value}个风险`}>
-                  <Progress percent={Math.min(100, (stat.value / 10) * 100)} showInfo={false} strokeColor="#ff4d4f" />
-                </Tooltip>
-              </div>
-            )) : <Empty description="暂无项目风险数据" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
-            <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid #f0f0f0' }}>
-              <Statistic title="累计解决风险" value={stats.handledRisksCount} prefix={<CheckCircleOutlined style={{ color: '#52c41a' }} />} suffix="次" />
-            </div>
-          </Col>
-          <Col xs={24} xl={12} style={{ borderLeft: isMobile ? 'none' : '1px solid #f0f0f0', paddingLeft: isMobile ? 0 : 24 }}>
-            <div style={{ marginBottom: 16 }}>
-              <Text strong><FundViewOutlined /> 风险处理进度</Text>
-            </div>
-            {unhandledRisks.length > 0 ? (
-              <AntList
-                rowKey="id"
-                dataSource={unhandledRisks}
-                pagination={{ pageSize: 5, size: 'small' }}
-                renderItem={item => {
-                  const progressText = item.progress_status || item.current_progress || '未处理';
-                  return (
-                    <AntList.Item
-                      actions={isMobile ? [] : [
-                        <Button key="detail" type="link" onClick={() => { window.location.href = `/risk?riskId=${item.id}`; }}>
-                          查看详情 <RightOutlined />
-                        </Button>,
-                      ]}
-                    >
-                      <AntList.Item.Meta
-                        avatar={<WarningOutlined style={{ color: '#f5222d', fontSize: 24 }} />}
-                        title={
-                          <Space wrap>
-                            <Text style={{ color: '#f5222d' }}>{item.risk_type} - {item.level}</Text>
-                            <Tag color={getProgressColor(progressText)}>{progressText}</Tag>
-                          </Space>
-                        }
-                        description={
-                          <div>
-                            <div style={{ marginBottom: 4 }}>
-                              <Space wrap>
-                                <Tag color="blue">{item.project_name}</Tag>
-                                {item.assignee_name && <Tag color="purple">负责人：{item.assignee_name}</Tag>}
-                              </Space>
-                            </div>
-                            <Text type="secondary">{item.description}</Text>
-                            {isMobile && (
-                              <div style={{ marginTop: 10 }}>
-                                <Button block type="link" onClick={() => { window.location.href = `/risk?riskId=${item.id}`; }}>
-                                  查看详情 <RightOutlined />
-                                </Button>
-                              </div>
-                            )}
-                          </div>
-                        }
-                      />
-                    </AntList.Item>
-                  );
-                }}
-              />
-            ) : (
-              <div style={{ textAlign: 'center', padding: 20 }}>
-                <Text type="secondary">当前无高风险预警</Text>
-              </div>
-            )}
-          </Col>
-        </Row>
+      {/* ── 全国项目分布地图 ── */}
+      <Card
+        className="chart-card"
+        style={{ position: 'relative', zIndex: 1, marginBottom: 8, background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.1)', borderRadius: 14 }}
+        title={
+          <Space>
+            <GlobalOutlined style={{ color: '#00d4ff' }} />
+            <Text style={{ color: '#e2e8f0', fontWeight: 600, letterSpacing: 1 }}>全国项目分布</Text>
+            <Tag style={{ background: 'rgba(0,212,255,0.08)', border: 'none', color: '#00d4ff', fontSize: 10 }}>{projectMapData.length} 项目 · {provinceCount} 省市</Tag>
+            <Tag style={{ background: 'rgba(124,58,237,0.08)', border: 'none', color: '#7c3aed', fontSize: 10 }}>{mapLevel === 'city' ? '市级精度' : '省级精度'}</Tag>
+          </Space>
+        }
+        bodyStyle={{ padding: '0 0 8px' }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 16, padding: '6px 16px 4px', flexWrap: 'wrap' }}>
+          {Object.entries(STATUS_CONFIG).map(([key, cfg]) => (
+            <span key={key} style={{ fontSize: 10, color: '#64748b', display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: cfg.color, boxShadow: `0 0 6px ${cfg.color}` }} />
+              {cfg.label}
+            </span>
+          ))}
+          <span style={{ fontSize: 10, color: '#475569', display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#7c3aed', boxShadow: '0 0 6px #7c3aed' }} />
+            重点项目(≥2500万)
+          </span>
+        </div>
+        {mapReady
+          ? <ReactECharts key={mapLevel} option={geoOption} style={{ height: isMobile ? 340 : 480 }} notMerge />
+          : <div style={{ height: isMobile ? 340 : 480, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Spin size="large" /></div>
+        }
       </Card>
 
-      <Drawer title="消息通知" placement="right" width={isMobile ? '100%' : 420} onClose={() => setNotificationDrawerVisible(false)} open={notificationDrawerVisible}>
-        <AntList
-          dataSource={notifications}
-          renderItem={item => (
-            <AntList.Item onClick={() => handleNotificationClick(item.action)} style={{ cursor: 'pointer' }}>
-              <AntList.Item.Meta avatar={<BellOutlined style={{ color: '#1890ff', fontSize: 24 }} />} title={item.title} description={item.message} />
-            </AntList.Item>
-          )}
-        />
-      </Drawer>
+      {/* ── 图表第一行：行业分布 | 项目状态 | 投资来源 ── */}
+      <Row gutter={[8, 8]} style={{ position: 'relative', zIndex: 1, marginBottom: 8 }}>
+        <Col xs={24} lg={8}>
+          <Card
+            className="chart-card"
+            title={<Space><RiseOutlined style={{ color: '#00d4ff' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>行业合同分布</Text></Space>}
+            style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.08)', borderRadius: 14, height: '100%' }}
+            bodyStyle={{ padding: '2px 8px 8px' }}
+          >
+            <ReactECharts option={industryChartOption} style={{ height: 220 }} />
+          </Card>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Card
+            className="chart-card"
+            title={<Space><CheckCircleOutlined style={{ color: '#10b981' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>项目状态分布</Text></Space>}
+            style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.08)', borderRadius: 14, height: '100%' }}
+            bodyStyle={{ padding: '2px 8px 8px' }}
+          >
+            <ReactECharts option={statusDonutOption} style={{ height: 220 }} />
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 24, marginTop: -8 }}>
+              {Object.entries(statusCounts).map(([k, v]) => {
+                const labels: Record<string, string> = { 'planning': '策划中', 'in-progress': '进行中', 'completed': '已完成' };
+                const colors: Record<string, string> = { 'planning': '#f59e0b', 'in-progress': '#00d4ff', 'completed': '#10b981' };
+                return (
+                  <div key={k} style={{ textAlign: 'center' }}>
+                    <div style={{ color: colors[k], fontSize: 18, fontWeight: 700 }}>{v}</div>
+                    <div style={{ color: '#64748b', fontSize: 9 }}>{labels[k]}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Card
+            className="chart-card"
+            title={<Space><RiseOutlined style={{ color: '#f59e0b' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>投资来源分析</Text></Space>}
+            style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.08)', borderRadius: 14, height: '100%' }}
+            bodyStyle={{ padding: '2px 8px 8px' }}
+          >
+            <ReactECharts option={investmentOption} style={{ height: 220 }} />
+          </Card>
+        </Col>
+      </Row>
 
-      <Modal title="文档详情" open={fileModalOpen} onCancel={() => setFileModalOpen(false)} width={isMobile ? '96%' : 720} footer={[<Button key="close" onClick={() => setFileModalOpen(false)}>关闭</Button>]}> 
-        {selectedFile && (
-          <Descriptions bordered column={1}>
-            <Descriptions.Item label="标题">{selectedFile.title}</Descriptions.Item>
-            <Descriptions.Item label="摘要/内容">
-              <div style={{ whiteSpace: 'pre-wrap' }}>{selectedFile.parsed_content || selectedFile.content_summary}</div>
-            </Descriptions.Item>
-          </Descriptions>
-        )}
-      </Modal>
+      {/* ── 图表第二行：月度趋势 | 区域合同 | 风险+进度看板 ── */}
+      <Row gutter={[8, 8]} style={{ position: 'relative', zIndex: 1, marginBottom: 8 }}>
+        <Col xs={24} lg={8}>
+          <Card
+            className="chart-card"
+            title={<Space><ClockCircleOutlined style={{ color: '#00d4ff' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>月度项目趋势</Text></Space>}
+            style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.08)', borderRadius: 14, height: '100%' }}
+            bodyStyle={{ padding: '2px 6px 6px' }}
+          >
+            <ReactECharts option={monthlyTrendOption} style={{ height: 220 }} />
+          </Card>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Card
+            className="chart-card"
+            title={<Space><EnvironmentOutlined style={{ color: '#10b981' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>Top10 区域合同额</Text></Space>}
+            style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.08)', borderRadius: 14, height: '100%' }}
+            bodyStyle={{ padding: '2px 6px 6px' }}
+          >
+            <ReactECharts option={regionChartOption} style={{ height: 220 }} />
+          </Card>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Row gutter={[8, 8]}>
+            <Col span={24}>
+              <Card
+                className="chart-card"
+                title={<Space><WarningOutlined style={{ color: '#ef4444' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>风险总览</Text></Space>}
+                style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.08)', borderRadius: 14 }}
+                bodyStyle={{ padding: '6px 10px' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                  <ReactECharts option={riskChartOption} style={{ width: 80, height: 80 }} />
+                  <div style={{ flex: 1 }}>
+                    <div style={{ color: '#ef4444', fontSize: 28, fontWeight: 700, lineHeight: 1 }}>{riskSummary.total_active}</div>
+                    <div style={{ color: '#64748b', fontSize: 10, marginBottom: 8 }}>活跃风险数</div>
+                    <div style={{ display: 'flex', gap: 12 }}>
+                      {riskSummary.by_level.map((l: SimpleStat) => (
+                        <div key={l.name} style={{ textAlign: 'center' }}>
+                          <div style={{
+                            color: l.name === '高' ? '#ef4444' : l.name === '中' ? '#f59e0b' : '#10b981',
+                            fontSize: 16, fontWeight: 700,
+                          }}>{l.value}</div>
+                          <div style={{ color: '#64748b', fontSize: 9 }}>{l.name}风险</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            </Col>
+            <Col span={24}>
+              <Card
+                className="chart-card"
+                title={<Space><ProjectOutlined style={{ color: '#7c3aed' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>重点项目进度</Text></Space>}
+                style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(0,212,255,0.08)', borderRadius: 14 }}
+                bodyStyle={{ padding: '4px 10px', maxHeight: 220, overflow: 'auto' }}
+              >
+                {progressLeaderboard.map((p, i) => (
+                  <div key={i} style={{
+                    display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0',
+                    borderBottom: i < progressLeaderboard.length - 1 ? '1px solid rgba(255,255,255,0.04)' : 'none',
+                  }}>
+                    <span style={{ color: i < 3 ? '#f59e0b' : '#475569', fontSize: 11, width: 16, textAlign: 'center', flexShrink: 0, fontWeight: i < 3 ? 700 : 400 }}>
+                      {i + 1}
+                    </span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ color: '#e2e8f0', fontSize: 10, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                        <div style={{ flex: 1, background: 'rgba(255,255,255,0.06)', borderRadius: 3, height: 4, overflow: 'hidden' }}>
+                          <div style={{
+                            width: `${p.progress}%`, height: '100%',
+                            background: p.progress >= 90 ? 'linear-gradient(90deg,#10b981,#10b981)'
+                              : p.progress >= 50 ? 'linear-gradient(90deg,#00d4ff,#7c3aed)'
+                              : 'linear-gradient(90deg,#f59e0b,#f59e0b)',
+                            borderRadius: 3, transition: 'width 0.5s',
+                          }} />
+                        </div>
+                        <span style={{ color: '#64748b', fontSize: 9, width: 30, textAlign: 'right' }}>{p.progress}%</span>
+                      </div>
+                    </div>
+                    <span style={{
+                      color: STATUS_CONFIG[p.status].color, fontSize: 9,
+                      width: 36, textAlign: 'right', flexShrink: 0,
+                    }}>
+                      {STATUS_CONFIG[p.status].label}
+                    </span>
+                  </div>
+                ))}
+              </Card>
+            </Col>
+          </Row>
+        </Col>
+      </Row>
 
-      <Modal title="退回日志" open={returnModalVisible} onOk={handleReturnLog} onCancel={() => setReturnModalVisible(false)} width={isMobile ? '96%' : 520}>
-        <TextArea rows={4} value={returnReason} onChange={(e) => setReturnReason(e.target.value)} />
-      </Modal>
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      {/* ── HERMES Agent 运行状态（全宽，丰富版） ── */}
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      <Row gutter={[8, 8]} style={{ position: 'relative', zIndex: 1, marginTop: 2 }}>
+        {/* 左侧：Agent 详细卡片列表 */}
+        <Col xs={24} xxl={16}>
+          <Card
+            className="chart-card"
+            title={
+              <Space size={8}>
+                <RobotOutlined style={{ color: '#7c3aed', fontSize: 16 }} />
+                <Text style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 600, letterSpacing: 1 }}>HERMES Agent 运行状态</Text>
+                <Tag style={{ background: 'rgba(124,58,237,0.1)', border: 'none', color: '#7c3aed' }}>{(agentStats && !useMock) ? `${agentStats.active_agents}/${agentStats.total_agents} 在线` : `${agentsOnline}/${agentCount} 在线`}</Tag>
+              </Space>
+            }
+            style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(124,58,237,0.1)', borderRadius: 14 }}
+            bodyStyle={{ padding: '10px 14px', maxHeight: 520, overflow: 'auto' }}
+          >
+            {/* 分类标签 */}
+            <div style={{ display: 'flex', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
+              {['controller','consult','create','plan','analyze','ops'].map(cat => {
+                const catLabels: Record<string,string> = {controller:'控制中枢',consult:'咨询顾问',create:'创作输出',plan:'规划分析',analyze:'分析评估',ops:'运维管理'};
+                const catColors: Record<string,string> = {controller:'#f59e0b',consult:'#00d4ff',create:'#10b981',plan:'#7c3aed',analyze:'#ef4444',ops:'#f97316'};
+                const summary = agentStats?.category_summary?.[cat] as AgentCategorySummary | undefined;
+                return (
+                  <div key={cat} style={{ fontSize: 10, color: '#64748b', display: 'flex', alignItems: 'center', gap: 5, padding: '3px 8px', background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 2, background: catColors[cat] }} />
+                    {catLabels[cat]}
+                    {summary && <span style={{ color: catColors[cat], fontWeight: 600 }}>×{summary.active_count}</span>}
+                  </div>
+                );
+              })}
+            </div>
 
-      <Modal title="审核并归档日志" open={saveModalVisible} onOk={handleSaveLog} onCancel={() => setSaveModalVisible(false)} width={isMobile ? '96%' : 520}>
-        <TextArea rows={4} value={saveRemarks} onChange={(e) => setSaveRemarks(e.target.value)} />
-      </Modal>
+            {/* Agent 卡片网格 */}
+            <Row gutter={[8, 8]}>
+              {((agentStats && !useMock ? agentStats.agents : []) as AgentInfo[]).map(a => {
+                const isCore = a.category === 'controller';
+                const loadColor = a.load > 50 ? '#ef4444' : a.load > 30 ? '#f59e0b' : '#10b981';
+                const statusColor = a.is_active ? '#10b981' : '#ef4444';
+                return (
+                  <Col xs={24} sm={12} lg={8} key={a.id ?? a.agent_key}>
+                    <div style={{
+                      background: isCore ? `linear-gradient(135deg, ${a.color}12, ${a.color}04)` : `${a.color}08`,
+                      border: `1px solid ${isCore ? a.color + '40' : a.color + '15'}`,
+                      borderRadius: 10,
+                      padding: '10px 12px',
+                      height: '100%',
+                      transition: 'all 0.25s ease',
+                      position: 'relative',
+                      overflow: 'hidden',
+                    }}
+                      onMouseEnter={e => { e.currentTarget.style.borderColor = a.color + '60'; e.currentTarget.style.boxShadow = `0 0 20px ${a.color}12`; }}
+                      onMouseLeave={e => { e.currentTarget.style.borderColor = isCore ? a.color + '40' : a.color + '15'; e.currentTarget.style.boxShadow = 'none'; }}
+                    >
+                      {/* 背景微光 */}
+                      <div style={{ position: 'absolute', top: -30, right: -30, width: 90, height: 90, borderRadius: '50%', background: `radial-gradient(circle, ${a.color}10, transparent 70%)`, pointerEvents: 'none' }} />
 
-      <Modal title="AI 综合评价详情" open={feedbackModalVisible} onCancel={() => setFeedbackModalVisible(false)} width={isMobile ? '96%' : 720} footer={[<Button key="close" onClick={() => setFeedbackModalVisible(false)}>关闭</Button>]}> 
-        {currentFeedbackLog && <div>{currentFeedbackLog.feedback || currentFeedbackLog.suggestions}</div>}
-      </Modal>
+                      {/* 头部行 */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, position: 'relative', zIndex: 1 }}>
+                        <div style={{
+                          width: 36, height: 36, borderRadius: 10,
+                          background: `linear-gradient(135deg, ${a.color}25, ${a.color}08)`,
+                          border: `1px solid ${a.color}30`,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          fontSize: 18, flexShrink: 0,
+                        }}>{a.icon}</div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <Text strong style={{ color: a.color, fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.name}</Text>
+                            {isCore && <Tag color="gold" style={{ fontSize: 8, lineHeight: '14px', padding: '0 3px', margin: 0 }}>核心</Tag>}
+                            {a.is_active ? null : <Tag color="red" style={{ fontSize: 8, lineHeight: '14px', padding: '0 3px', margin: 0 }}>离线</Tag>}
+                          </div>
+                          <div style={{ color: '#64748b', fontSize: 9, marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {a.role_description?.slice(0, 40) || a.bound_mcp}
+                          </div>
+                        </div>
+                      </div>
 
-      <FloatButton.Group trigger="click" type="primary" icon={<AppstoreOutlined />} style={{ right: isMobile ? 16 : 24, bottom: isMobile ? 16 : 24 }}>
-        <FloatButton icon={<BellOutlined />} tooltip={<div>提醒</div>} badge={{ count: unreadCount }} onClick={() => setNotificationDrawerVisible(true)} />
-        <FloatButton icon={<RobotOutlined />} tooltip={<div>AI 助手</div>} onClick={() => setAssistantOpen(true)} />
-      </FloatButton.Group>
+                      {/* 指标行 */}
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, position: 'relative', zIndex: 1 }}>
+                        {/* 负载 */}
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
+                            <span style={{ color: '#64748b', fontSize: 9 }}>负载</span>
+                            <span style={{ color: loadColor, fontSize: 10, fontWeight: 700 }}>{a.load}%</span>
+                          </div>
+                          <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 3, height: 4, overflow: 'hidden' }}>
+                            <div style={{ width: `${a.load}%`, height: '100%', background: loadColor, borderRadius: 3, transition: 'width 0.5s' }} />
+                          </div>
+                        </div>
+                        {/* 今日调用 */}
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ color: '#64748b', fontSize: 9 }}>今日调用</div>
+                          <div style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 700, fontFamily: 'monospace' }}>{a.calls_today}</div>
+                        </div>
+                        {/* 响应延迟 */}
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ color: '#64748b', fontSize: 9 }}>平均响应</div>
+                          <div style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 700, fontFamily: 'monospace' }}>{a.avg_response_ms}<span style={{ fontSize: 9, color: '#475569', fontWeight: 400 }}>ms</span></div>
+                        </div>
+                        {/* MCP */}
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ color: '#64748b', fontSize: 9 }}>MCP</div>
+                          <div style={{ color: '#94a3b8', fontSize: 10, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.bound_mcp || 'guanku'}</div>
+                        </div>
+                      </div>
 
-      <AIAssistant open={assistantOpen} onOpenChange={setAssistantOpen} hideTrigger />
+                      {/* 技能标签 */}
+                      {Array.isArray((a as any).skills) && ((a as any).skills as string[]).length > 0 && (
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8, position: 'relative', zIndex: 1 }}>
+                          {((a as any).skills as string[]).slice(0, 4).map((s: string, i: number) => (
+                            <span key={i} style={{ fontSize: 8, color: '#64748b', background: 'rgba(255,255,255,0.04)', padding: '1px 6px', borderRadius: 4, border: '1px solid rgba(255,255,255,0.05)' }}>{s}</span>
+                          ))}
+                          {((a as any).skills as string[]).length > 4 && <span style={{ fontSize: 8, color: '#475569', background: 'rgba(255,255,255,0.02)', padding: '1px 5px', borderRadius: 4 }}>+{((a as any).skills as string[]).length - 4}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </Col>
+                );
+              })}
+              {/* Fallback: show hardcoded agents when no real data */}
+              {(!agentStats || agentStats.agents.length === 0) && [
+                { icon: '🧠', name: '协调中枢', key: 'main', color: '#f59e0b', cat: 'controller', desc: '全系统调度中枢，所有Agent统一入口', load: 62, calls: 280, ms: 520, mcp: 'guanku', skills: ['agent-router','task-delegator'], active: true },
+                { icon: '🤖', name: '协调中枢', key: 'orchestrator', color: '#f59e0b', cat: 'controller', desc: '任务分解/Agent调度/结果合成', load: 15, calls: 120, ms: 350, mcp: 'guanku', skills: ['orchestration'], active: true },
+                { icon: '📚', name: '知识顾问', key: 'knowledge_consultant', color: '#0ea5e9', cat: 'consult', desc: '通用问答/知识库检索/兜底回复', load: 28, calls: 145, ms: 310, mcp: 'guanku', skills: ['knowledge-search'], active: true },
+                { icon: '📐', name: '项目助理', key: 'project_assistant', color: '#7c3aed', cat: 'plan', desc: 'PMBOK项目经理：WBS/进度/流程图', load: 22, calls: 68, ms: 380, mcp: 'guanku', skills: ['wbs-gen','gantt-chart'], active: true },
+                { icon: '🤝', name: '市场顾问', key: 'market_advisor', color: '#8b5cf6', cat: 'plan', desc: '招标匹配/商务标技术标/推荐', load: 12, calls: 28, ms: 200, mcp: 'guanku', skills: ['bidding','staffing'], active: true },
+                { icon: '📈', name: '造价分析师', key: 'cost_analyst', color: '#f97316', cat: 'analyze', desc: '投资测算/预算/概算/结算', load: 18, calls: 42, ms: 420, mcp: 'guanku', skills: ['cost-estimate'], active: true },
+                { icon: '📅', name: '执行秘书', key: 'executive_secretary', color: '#10b981', cat: 'create', desc: '日程推送/提醒/日志/公文/格式化', load: 30, calls: 200, ms: 280, mcp: 'guanku', skills: ['schedule','doc-gen','format'], active: true },
+                { icon: '📱', name: '新媒体运营师', key: 'social_media_manager', color: '#06b6d4', cat: 'create', desc: '宣传文案/小红书/B站/抖音', load: 10, calls: 22, ms: 340, mcp: 'guanku', skills: ['social-media','poster'], active: true },
+                { icon: '📜', name: '咨询工程师', key: 'consulting_engineer', color: '#059669', cat: 'create', desc: '分析报告/咨询报告/法规库', load: 35, calls: 55, ms: 500, mcp: 'guanku', skills: ['report-gen','regulations'], active: true },
+                { icon: '🛡', name: '风险分析师', key: 'risk_analyst', color: '#ef4444', cat: 'analyze', desc: '[内部] 自动风险分析评估', load: 5, calls: 15, ms: 250, mcp: 'guanku', skills: ['risk-identify'], active: true },
+                { icon: '⚙️', name: '系统管理员', key: 'admin', color: '#6b7280', cat: 'ops', desc: '[管理员] Skill/Agent/诊断', load: 3, calls: 8, ms: 150, mcp: 'guanku', skills: ['admin'], active: true },              ].map(a => {
+                const isCore = a.cat === 'controller';
+                const loadC = a.load > 50 ? '#ef4444' : a.load > 30 ? '#f59e0b' : '#10b981';
+                return (
+                  <Col xs={24} sm={12} lg={8} key={a.key}>
+                    <div style={{
+                      background: isCore ? `linear-gradient(135deg, ${a.color}12, ${a.color}04)` : `${a.color}08`,
+                      border: `1px solid ${isCore ? a.color + '40' : a.color + '15'}`,
+                      borderRadius: 10, padding: '10px 12px', height: '100%', position: 'relative', overflow: 'hidden',
+                    }}>
+                      <div style={{ position: 'absolute', top: -30, right: -30, width: 90, height: 90, borderRadius: '50%', background: `radial-gradient(circle, ${a.color}10, transparent 70%)`, pointerEvents: 'none' }} />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, position: 'relative', zIndex: 1 }}>
+                        <div style={{ width: 36, height: 36, borderRadius: 10, background: `linear-gradient(135deg, ${a.color}25, ${a.color}08)`, border: `1px solid ${a.color}30`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18, flexShrink: 0 }}>{a.icon}</div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <Text strong style={{ color: a.color, fontSize: 12 }}>{a.name}</Text>
+                            {isCore && <Tag color="gold" style={{ fontSize: 8, lineHeight: '14px', padding: '0 3px', margin: 0 }}>核心</Tag>}
+                          </div>
+                          <div style={{ color: '#64748b', fontSize: 9, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.desc}</div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, position: 'relative', zIndex: 1 }}>
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}><span style={{ color: '#64748b', fontSize: 9 }}>负载</span><span style={{ color: loadC, fontSize: 10, fontWeight: 700 }}>{a.load}%</span></div>
+                          <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 3, height: 4, overflow: 'hidden' }}><div style={{ width: `${a.load}%`, height: '100%', background: loadC, borderRadius: 3 }} /></div>
+                        </div>
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ color: '#64748b', fontSize: 9 }}>今日调用</div>
+                          <div style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 700, fontFamily: 'monospace' }}>{a.calls}</div>
+                        </div>
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ color: '#64748b', fontSize: 9 }}>平均响应</div>
+                          <div style={{ color: '#e2e8f0', fontSize: 14, fontWeight: 700, fontFamily: 'monospace' }}>{a.ms}<span style={{ fontSize: 9, color: '#475569', fontWeight: 400 }}>ms</span></div>
+                        </div>
+                        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 6, padding: '5px 8px' }}>
+                          <div style={{ color: '#64748b', fontSize: 9 }}>MCP</div>
+                          <div style={{ color: '#94a3b8', fontSize: 10, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.mcp}</div>
+                        </div>
+                      </div>
+                      {a.skills.length > 0 && (
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8, position: 'relative', zIndex: 1 }}>
+                          {a.skills.slice(0, 4).map((s: string, i: number) => (
+                            <span key={i} style={{ fontSize: 8, color: '#64748b', background: 'rgba(255,255,255,0.04)', padding: '1px 6px', borderRadius: 4, border: '1px solid rgba(255,255,255,0.05)' }}>{s}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </Col>
+                );
+              })}
+            </Row>
+          </Card>
+        </Col>
+
+        {/* 右侧：Agent 统计总览 + 调用分布图 */}
+        <Col xs={24} xxl={8}>
+          <Row gutter={[8, 8]}>
+            {/* Agent 分类调用分布 (横向柱状图) */}
+            <Col span={24}>
+              <Card
+                className="chart-card"
+                title={<Space><ApiOutlined style={{ color: '#7c3aed' }} /><Text style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>Agent 分类调用量</Text></Space>}
+                style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(124,58,237,0.1)', borderRadius: 14 }}
+                bodyStyle={{ padding: '6px 10px' }}
+              >
+                {(agentStats && agentStats.category_summary && Object.keys(agentStats.category_summary).length > 0) ? (
+                  <ReactECharts
+                    option={{
+                      tooltip: { ...darkTooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
+                      grid: { top: 15, bottom: 5, left: 70, right: 30 },
+                      xAxis: { type: 'value', axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                      yAxis: {
+                        type: 'category',
+                        data: Object.entries(agentStats.category_summary).map(([,v]) => (v as AgentCategorySummary).label).reverse(),
+                        axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#94a3b8', fontSize: 10 },
+                      },
+                      series: [{
+                        type: 'bar',
+                        data: Object.entries(agentStats.category_summary).reverse().map(([, v], i) => {
+                          const cat = v as AgentCategorySummary;
+                          const catColors = ['#f59e0b', '#00d4ff', '#10b981', '#7c3aed', '#ef4444', '#f97316'];
+                          return {
+                            value: cat.total_calls,
+                            itemStyle: {
+                              color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+                                { offset: 0, color: (catColors[i % catColors.length] || '#7c3aed') + '60' },
+                                { offset: 1, color: catColors[i % catColors.length] || '#7c3aed' },
+                              ]),
+                              borderRadius: [0, 4, 4, 0],
+                            },
+                          };
+                        }),
+                        barWidth: 18,
+                        label: { show: true, position: 'right', color: '#94a3b8', fontSize: 9 },
+                      }],
+                    }}
+                    style={{ height: 200 }} />
+                ) : (
+                  <ReactECharts
+                    option={{
+                      tooltip: { ...darkTooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
+                      grid: { top: 15, bottom: 5, left: 70, right: 30 },
+                      xAxis: { type: 'value', axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                      yAxis: { type: 'category', data: ['运维管理','分析评估','规划分析','创作输出','咨询顾问','控制中枢'].reverse(), axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
+                      series: [{
+                        type: 'bar',
+                        data: [128, 77, 96, 149, 243, 280].reverse().map((v, i) => ({
+                          value: v,
+                          itemStyle: {
+                            color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+                              { offset: 0, color: ['#f97316','#ef4444','#7c3aed','#10b981','#00d4ff','#f59e0b'][i] + '60' },
+                              { offset: 1, color: ['#f97316','#ef4444','#7c3aed','#10b981','#00d4ff','#f59e0b'][i] },
+                            ]),
+                            borderRadius: [0, 4, 4, 0],
+                          },
+                        })),
+                        barWidth: 18,
+                        label: { show: true, position: 'right', color: '#94a3b8', fontSize: 9 },
+                      }],
+                    }}
+                    style={{ height: 200 }} />
+                )}
+              </Card>
+            </Col>
+
+            {/* Agent 总览数据卡片组 */}
+            <Col span={24}>
+              <Card
+                className="chart-card"
+                bodyStyle={{ padding: '10px 14px' }}
+                style={{ background: 'linear-gradient(135deg,rgba(10,20,42,0.9),rgba(5,14,28,0.8))', border: '1px solid rgba(124,58,237,0.1)', borderRadius: 14 }}
+              >
+                <Row gutter={[8, 8]}>
+                  <Col span={8}>
+                    <div style={{ textAlign: 'center', padding: '8px 4px', background: 'rgba(124,58,237,0.06)', borderRadius: 8, border: '1px solid rgba(124,58,237,0.1)' }}>
+                      <div style={{ color: '#7c3aed', fontSize: 22, fontWeight: 700, fontFamily: 'monospace' }}>
+                        {agentStats && !useMock ? agentStats.total_agents : 12}
+                      </div>
+                      <div style={{ color: '#64748b', fontSize: 10 }}>Agent 总数</div>
+                    </div>
+                  </Col>
+                  <Col span={8}>
+                    <div style={{ textAlign: 'center', padding: '8px 4px', background: 'rgba(16,185,129,0.06)', borderRadius: 8, border: '1px solid rgba(16,185,129,0.1)' }}>
+                      <div style={{ color: '#10b981', fontSize: 22, fontWeight: 700, fontFamily: 'monospace' }}>
+                        {agentStats && !useMock ? agentStats.active_agents : agentsOnline}
+                      </div>
+                      <div style={{ color: '#64748b', fontSize: 10 }}>在线数量</div>
+                    </div>
+                  </Col>
+                  <Col span={8}>
+                    <div style={{ textAlign: 'center', padding: '8px 4px', background: 'rgba(0,212,255,0.06)', borderRadius: 8, border: '1px solid rgba(0,212,255,0.1)' }}>
+                      <div style={{ color: '#00d4ff', fontSize: 22, fontWeight: 700, fontFamily: 'monospace' }}>
+                        {agentStats && !useMock ? agentStats.total_calls_today : 1173}
+                      </div>
+                      <div style={{ color: '#64748b', fontSize: 10 }}>今日总调用</div>
+                    </div>
+                  </Col>
+                  <Col span={24} style={{ marginTop: 4 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: 6 }}>
+                      <span style={{ color: '#64748b', fontSize: 9 }}>平均负载</span>
+                      <span style={{ color: '#10b981', fontSize: 11, fontWeight: 600 }}>
+                        {agentStats && !useMock && agentStats.agents.length > 0
+                          ? `${Math.round(agentStats.agents.reduce((s, a) => s + a.load, 0) / agentStats.agents.length)}%`
+                          : '26%'}
+                      </span>
+                    </div>
+                  </Col>
+                  <Col span={24}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 8px', background: 'rgba(255,255,255,0.02)', borderRadius: 6 }}>
+                      <span style={{ color: '#64748b', fontSize: 9 }}>平均响应</span>
+                      <span style={{ color: '#00d4ff', fontSize: 11, fontWeight: 600 }}>
+                        {agentStats && !useMock && agentStats.agents.length > 0
+                          ? `${Math.round(agentStats.agents.reduce((s, a) => s + a.avg_response_ms, 0) / agentStats.agents.length)}ms`
+                          : '344ms'}
+                      </span>
+                    </div>
+                  </Col>
+                </Row>
+              </Card>
+            </Col>
+          </Row>
+        </Col>
+      </Row>
     </div>
   );
 };

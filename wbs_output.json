@@ -1,0 +1,450 @@
+[
+  {
+    "temp_id": "T1",
+    "name": "项目立项与可行性研究",
+    "start_offset_days": 0,
+    "duration_days": 60,
+    "temp_predecessors": []
+  },
+  {
+    "temp_id": "T2",
+    "name": "场地地形测量与岩土工程勘察",
+    "start_offset_days": 30,
+    "duration_days": 45,
+    "temp_predecessors": ["T1"]
+  },
+  {
+    "temp_id": "T3",
+    "name": "既有建筑结构安全性鉴定与抗震检测",
+    "start_offset_days": 30,
+    "duration_days": 30,
+    "temp_predecessors": ["T1"]
+  },
+  {
+    "temp_id": "T4",
+    "name": "方案设计（含多方案比选）",
+    "start_offset_days": 60,
+    "duration_days": 90,
+    "temp_predecessors": ["T1"]
+  },
+  {
+    "temp_id": "T5",
+    "name": "首都规划委员会方案审批与规划许可证办理",
+    "start_offset_days": 150,
+    "duration_days": 60,
+    "temp_predecessors": ["T4"]
+  },
+  {
+    "temp_id": "T6",
+    "name": "初步设计（含概算编制）",
+    "start_offset_days": 150,
+    "duration_days": 90,
+    "temp_predecessors": ["T4"]
+  },
+  {
+    "temp_id": "T7",
+    "name": "初步设计审查与政府相关部门征询",
+    "start_offset_days": 240,
+    "duration_days": 30,
+    "temp_predecessors": ["T5", "T6"]
+  },
+  {
+    "temp_id": "T8",
+    "name": "施工图设计",
+    "start_offset_days": 270,
+    "duration_days": 120,
+    "temp_predecessors": ["T7"]
+  },
+  {
+    "temp_id": "T9",
+    "name": "施工图审查与消防/人防专项审查",
+    "start_offset_days": 390,
+    "duration_days": 30,
+    "temp_predecessors": ["T8"]
+  },
+  {
+    "temp_id": "T10",
+    "name": "工程量清单与招标控制价编制",
+    "start_offset_days": 390,
+    "duration_days": 40,
+    "temp_predecessors": ["T8"]
+  },
+  {
+    "temp_id": "T11",
+    "name": "工程总承包（EPC）招标与合同签订",
+    "start_offset_days": 420,
+    "duration_days": 60,
+    "temp_predecessors": ["T9", "T10"]
+  },
+  {
+    "temp_id": "T12",
+    "name": "监理单位招标与合同签订",
+    "start_offset_days": 240,
+    "duration_days": 30,
+    "temp_predecessors": ["T6"]
+  },
+  {
+    "temp_id": "T13",
+    "name": "施工许可证办理",
+    "start_offset_days": 480,
+    "duration_days": 25,
+    "temp_predecessors": ["T11", "T9"]
+  },
+  {
+    "temp_id": "T14",
+    "name": "施工组织设计编制与专家论证",
+    "start_offset_days": 480,
+    "duration_days": 25,
+    "temp_predecessors": ["T11"]
+  },
+  {
+    "temp_id": "T15",
+    "name": "临时设施建设与现场围挡搭设",
+    "start_offset_days": 505,
+    "duration_days": 30,
+    "temp_predecessors": ["T13"]
+  },
+  {
+    "temp_id": "T16",
+    "name": "场区三通一平与管线迁改",
+    "start_offset_days": 505,
+    "duration_days": 35,
+    "temp_predecessors": ["T13"]
+  },
+  {
+    "temp_id": "T17",
+    "name": "既有建筑拆除工程（含文物保护性拆除）",
+    "start_offset_days": 540,
+    "duration_days": 60,
+    "temp_predecessors": ["T15", "T16"]
+  },
+  {
+    "temp_id": "T18",
+    "name": "既有结构加固改造施工",
+    "start_offset_days": 600,
+    "duration_days": 60,
+    "temp_predecessors": ["T17"]
+  },
+  {
+    "temp_id": "T19",
+    "name": "基坑支护与降水工程施工",
+    "start_offset_days": 600,
+    "duration_days": 55,
+    "temp_predecessors": ["T17"]
+  },
+  {
+    "temp_id": "T20",
+    "name": "土方开挖与地基处理施工",
+    "start_offset_days": 655,
+    "duration_days": 50,
+    "temp_predecessors": ["T18", "T19"]
+  },
+  {
+    "temp_id": "T21",
+    "name": "地下结构底板与防水施工",
+    "start_offset_days": 705,
+    "duration_days": 40,
+    "temp_predecessors": ["T20"]
+  },
+  {
+    "temp_id": "T22",
+    "name": "地下主体结构施工（含B1-B4层）",
+    "start_offset_days": 745,
+    "duration_days": 90,
+    "temp_predecessors": ["T21"]
+  },
+  {
+    "temp_id": "T23",
+    "name": "地下室外墙防水与回填",
+    "start_offset_days": 835,
+    "duration_days": 30,
+    "temp_predecessors": ["T22"]
+  },
+  {
+    "temp_id": "T24",
+    "name": "地上主体钢结构工程（含看台梁柱）",
+    "start_offset_days": 835,
+    "duration_days": 120,
+    "temp_predecessors": ["T22"]
+  },
+  {
+    "temp_id": "T25",
+    "name": "看台板与固定座位台阶施工",
+    "start_offset_days": 900,
+    "duration_days": 80,
+    "temp_predecessors": ["T24"]
+  },
+  {
+    "temp_id": "T26",
+    "name": "屋顶钢结构与金属屋面板安装",
+    "start_offset_days": 955,
+    "duration_days": 100,
+    "temp_predecessors": ["T24"]
+  },
+  {
+    "temp_id": "T27",
+    "name": "建筑幕墙与外围护结构施工",
+    "start_offset_days": 1000,
+    "duration_days": 120,
+    "temp_predecessors": ["T24", "T26"]
+  },
+  {
+    "temp_id": "T28",
+    "name": "场馆内粗装修与隔墙砌筑",
+    "start_offset_days": 980,
+    "duration_days": 80,
+    "temp_predecessors": ["T25"]
+  },
+  {
+    "temp_id": "T29",
+    "name": "给排水与消防系统管道安装",
+    "start_offset_days": 1020,
+    "duration_days": 120,
+    "temp_predecessors": ["T25", "T28"]
+  },
+  {
+    "temp_id": "T30",
+    "name": "暖通空调（HVAC）系统安装",
+    "start_offset_days": 1020,
+    "duration_days": 130,
+    "temp_predecessors": ["T25", "T28"]
+  },
+  {
+    "temp_id": "T31",
+    "name": "强弱电系统与综合布线安装",
+    "start_offset_days": 1050,
+    "duration_days": 130,
+    "temp_predecessors": ["T28"]
+  },
+  {
+    "temp_id": "T32",
+    "name": "智能化系统与楼宇自控系统安装",
+    "start_offset_days": 1100,
+    "duration_days": 100,
+    "temp_predecessors": ["T31"]
+  },
+  {
+    "temp_id": "T33",
+    "name": "电梯/升降平台与垂直运输系统安装",
+    "start_offset_days": 1040,
+    "duration_days": 60,
+    "temp_predecessors": ["T24"]
+  },
+  {
+    "temp_id": "T34",
+    "name": "观众区与环厅精装修施工",
+    "start_offset_days": 1060,
+    "duration_days": 110,
+    "temp_predecessors": ["T28"]
+  },
+  {
+    "temp_id": "T35",
+    "name": "VIP包厢与贵宾区精装修",
+    "start_offset_days": 1060,
+    "duration_days": 90,
+    "temp_predecessors": ["T28"]
+  },
+  {
+    "temp_id": "T36",
+    "name": "运动员区与功能配套用房装修",
+    "start_offset_days": 1060,
+    "duration_days": 100,
+    "temp_predecessors": ["T28"]
+  },
+  {
+    "temp_id": "T37",
+    "name": "体育场地运动面层施工（地板/跑道/草坪）",
+    "start_offset_days": 1120,
+    "duration_days": 60,
+    "temp_predecessors": ["T34"]
+  },
+  {
+    "temp_id": "T38",
+    "name": "活动座椅与固定座椅安装调试",
+    "start_offset_days": 1120,
+    "duration_days": 60,
+    "temp_predecessors": ["T34"]
+  },
+  {
+    "temp_id": "T39",
+    "name": "四面曲面屏与先进视听系统安装",
+    "start_offset_days": 1150,
+    "duration_days": 70,
+    "temp_predecessors": ["T31", "T37"]
+  },
+  {
+    "temp_id": "T40",
+    "name": "体育照明与扩声系统安装调试",
+    "start_offset_days": 1150,
+    "duration_days": 60,
+    "temp_predecessors": ["T31"]
+  },
+  {
+    "temp_id": "T41",
+    "name": "场地快速转换系统与舞台搭建系统施工",
+    "start_offset_days": 1180,
+    "duration_days": 50,
+    "temp_predecessors": ["T37", "T38"]
+  },
+  {
+    "temp_id": "T42",
+    "name": "地下运动场馆（网球/羽毛球/乒乓球/游泳/健身房）装修与设备安装",
+    "start_offset_days": 865,
+    "duration_days": 150,
+    "temp_predecessors": ["T22"]
+  },
+  {
+    "temp_id": "T43",
+    "name": "职工健康中心装修与设备安装",
+    "start_offset_days": 920,
+    "duration_days": 120,
+    "temp_predecessors": ["T22"]
+  },
+  {
+    "temp_id": "T44",
+    "name": "录音棚与发布会场地装修及专业设备安装",
+    "start_offset_days": 920,
+    "duration_days": 110,
+    "temp_predecessors": ["T22"]
+  },
+  {
+    "temp_id": "T45",
+    "name": "国际文化交往街区与商业配套空间施工",
+    "start_offset_days": 980,
+    "duration_days": 150,
+    "temp_predecessors": ["T22", "T34"]
+  },
+  {
+    "temp_id": "T46",
+    "name": "小剧场（可升降平台/可移动隔断）装修与设备安装",
+    "start_offset_days": 1000,
+    "duration_days": 130,
+    "temp_predecessors": ["T22", "T34"]
+  },
+  {
+    "temp_id": "T47",
+    "name": "国际文化交流门户中心主体施工与装修",
+    "start_offset_days": 1060,
+    "duration_days": 180,
+    "temp_predecessors": ["T24", "T34"]
+  },
+  {
+    "temp_id": "T48",
+    "name": "休闲景观区与多功能公共服务区施工",
+    "start_offset_days": 1100,
+    "duration_days": 120,
+    "temp_predecessors": ["T23", "T34"]
+  },
+  {
+    "temp_id": "T49",
+    "name": "户外大屏系统与户外观赛娱乐区施工",
+    "start_offset_days": 1150,
+    "duration_days": 60,
+    "temp_predecessors": ["T40", "T48"]
+  },
+  {
+    "temp_id": "T50",
+    "name": "低碳智慧步道与数字娱乐体验区（VR/AR）施工",
+    "start_offset_days": 1150,
+    "duration_days": 80,
+    "temp_predecessors": ["T32", "T48"]
+  },
+  {
+    "temp_id": "T51",
+    "name": "室外综合管网与道路铺装",
+    "start_offset_days": 1130,
+    "duration_days": 90,
+    "temp_predecessors": ["T23"]
+  },
+  {
+    "temp_id": "T52",
+    "name": "绿化景观与夜间亮化工程施工",
+    "start_offset_days": 1180,
+    "duration_days": 90,
+    "temp_predecessors": ["T48", "T51"]
+  },
+  {
+    "temp_id": "T53",
+    "name": "体育场-体育馆地下联通通道施工",
+    "start_offset_days": 1100,
+    "duration_days": 120,
+    "temp_predecessors": ["T23"]
+  },
+  {
+    "temp_id": "T54",
+    "name": "机电系统联合调试",
+    "start_offset_days": 1250,
+    "duration_days": 50,
+    "temp_predecessors": ["T29", "T30", "T31"]
+  },
+  {
+    "temp_id": "T55",
+    "name": "消防系统联动调试与专项验收",
+    "start_offset_days": 1280,
+    "duration_days": 40,
+    "temp_predecessors": ["T29", "T54"]
+  },
+  {
+    "temp_id": "T56",
+    "name": "体育专项系统综合调试",
+    "start_offset_days": 1260,
+    "duration_days": 60,
+    "temp_predecessors": ["T37", "T38", "T39", "T40", "T41"]
+  },
+  {
+    "temp_id": "T57",
+    "name": "智能化系统联调与信息安全测评",
+    "start_offset_days": 1280,
+    "duration_days": 40,
+    "temp_predecessors": ["T32", "T54"]
+  },
+  {
+    "temp_id": "T58",
+    "name": "室内环境检测与空气质量控制验收",
+    "start_offset_days": 1280,
+    "duration_days": 30,
+    "temp_predecessors": ["T34", "T35", "T36"]
+  },
+  {
+    "temp_id": "T59",
+    "name": "节能与绿色建筑专项验收",
+    "start_offset_days": 1300,
+    "duration_days": 30,
+    "temp_predecessors": ["T54"]
+  },
+  {
+    "temp_id": "T60",
+    "name": "分部分项工程验收与质量评定",
+    "start_offset_days": 1320,
+    "duration_days": 35,
+    "temp_predecessors": ["T55", "T56", "T57", "T58", "T59"]
+  },
+  {
+    "temp_id": "T61",
+    "name": "竣工资料整理与档案归档",
+    "start_offset_days": 1355,
+    "duration_days": 40,
+    "temp_predecessors": ["T60"]
+  },
+  {
+    "temp_id": "T62",
+    "name": "竣工验收备案与规划/消防/人防综合验收",
+    "start_offset_days": 1395,
+    "duration_days": 30,
+    "temp_predecessors": ["T61"]
+  },
+  {
+    "temp_id": "T63",
+    "name": "工程移交培训与运营团队进驻",
+    "start_offset_days": 1410,
+    "duration_days": 30,
+    "temp_predecessors": ["T62"]
+  },
+  {
+    "temp_id": "T64",
+    "name": "项目竣工结算与后评价",
+    "start_offset_days": 1425,
+    "duration_days": 35,
+    "temp_predecessors": ["T63"]
+  }
+]

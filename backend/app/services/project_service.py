@@ -18,7 +18,7 @@ from app.models.system import SystemConfig
 from app.services.token_usage_service import try_record_token_usage
 from app.services.api_key_service import get_api_key
 from app.services import lobster_client
-from app.services.generated_file_service import GeneratedFileService
+
 
 
 DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-pro"
@@ -182,20 +182,20 @@ def call_llm_json(
     usage_description: str = "AI JSON 调用",
     lobster_agent: Optional[str] = None,
 ) -> Any:
-    # Hermes/Lobster 路由：如果指定了 agent，尝试用 Hermes 生成 JSON
+    # Hermes/Lobster 路由：直接使用 Hermes 生成 JSON
     if lobster_agent and lobster_client.HERMES_ENABLED:
-        try:
-            print(f"Routing to Hermes agent (JSON): {lobster_agent}")
-            result = lobster_client.call_hermes_json(
-                prompt=prompt,
-                system_prompt=system_prompt,
-                agent_name=lobster_agent,
-                timeout=timeout,
-            )
-            print(f"Hermes JSON response received")
-            return result
-        except Exception as e:
-            print(f"Hermes unavailable for JSON ({e}), falling back to direct LLM...")
+        print(f"Routing to Hermes agent (JSON): {lobster_agent}")
+        result = lobster_client.call_hermes_json(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            agent_name=lobster_agent,
+            timeout=timeout,
+            current_user=current_user,
+            session=session,
+            usage_description=usage_description,
+        )
+        print(f"Hermes JSON response received")
+        return result
 
     print("Calling LLM (JSON)...")
     try:
@@ -319,20 +319,20 @@ def call_llm_text(
     usage_description: str = "AI 文本调用",
     lobster_agent: Optional[str] = None,
 ) -> str:
-    # Hermes/Lobster 路由：如果指定了 agent，尝试用 Hermes
+    # Hermes/Lobster 路由：直接使用 Hermes（不再回退到裸 LLM API）
     if lobster_agent and lobster_client.HERMES_ENABLED:
-        try:
-            print(f"Routing to Hermes agent: {lobster_agent}")
-            result = lobster_client.call_hermes_agent(
-                prompt=prompt,
-                system_prompt=system_prompt,
-                agent_name=lobster_agent,
-                timeout=timeout,
-            )
-            print(f"Hermes response received ({len(result)} chars)")
-            return result
-        except Exception as e:
-            print(f"Hermes unavailable ({e}), falling back to direct LLM...")
+        print(f"Routing to Hermes agent: {lobster_agent}")
+        result = lobster_client.call_hermes_agent(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            agent_name=lobster_agent,
+            timeout=timeout,
+            current_user=current_user,
+            session=session,
+            usage_description=usage_description,
+        )
+        print(f"Hermes response received ({len(result)} chars)")
+        return result
 
     print("Calling LLM (Text)...")
     try:
@@ -371,15 +371,6 @@ def call_llm_text(
             content = response.choices[0].message['content']
 
         print("LLM Response received.")
-        try:
-            GeneratedFileService.auto_save(
-                user_id=current_user.id if current_user else 1,
-                title=usage_description,
-                content_text=content,
-                source_module="project",
-            )
-        except Exception:
-            pass
         return content
     except Exception as e:
         print(f"LLM Error: {e}")
@@ -406,15 +397,6 @@ def call_llm_text(
                 ))
                 try_record_token_usage(session, current_user, response, usage_description)
                 content = response.choices[0].message.content
-                try:
-                    GeneratedFileService.auto_save(
-                        user_id=current_user.id if current_user else 1,
-                        title=usage_description,
-                        content_text=content,
-                        source_module="project",
-                    )
-                except Exception:
-                    pass
                 return content
 
             response = fallback_client.ChatCompletion.create(
@@ -429,15 +411,6 @@ def call_llm_text(
             )
             try_record_token_usage(session, current_user, response, usage_description)
             content = response.choices[0].message["content"]
-            try:
-                GeneratedFileService.auto_save(
-                    user_id=current_user.id if current_user else 1,
-                    title=usage_description,
-                    content_text=content,
-                    source_module="project",
-                )
-            except Exception:
-                pass
             return content
         except Exception as retry_err:
             print(f"Fallback LLM Error: {retry_err}")

@@ -18,9 +18,7 @@ import {
 } from 'antd';
 import {
   ProjectOutlined,
-  FileOutlined,
   DatabaseOutlined,
-  SearchOutlined,
   SafetyCertificateOutlined,
   BarChartOutlined,
   UserOutlined,
@@ -33,25 +31,31 @@ import {
   ReadOutlined,
   RobotOutlined,
   FolderOutlined,
+  LinkOutlined,
+  ScheduleOutlined,
+  HomeOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import client from './api/client';
 import ErrorBoundary from './components/ErrorBoundary';
 import ProjectList from './components/ProjectList';
 import ProjectDetail from './components/ProjectDetail';
-import SmartQuery from './components/SmartQuery';
 import DatabaseModule from './components/DatabaseModule';
-import DocumentEditor from './components/DocumentEditor';
 import RiskSystem from './components/RiskSystem';
+import WeComBindingWidget from './components/WeComBindingWidget';
 import PostEvaluation from './components/PostEvaluation';
 import SystemSettings from './components/SystemSettings';
 import TokenUsagePage from './components/TokenUsagePage';
+import HermesControl from './components/HermesControl';
+import HermesMonitor from './components/HermesMonitor';
 import Login from './components/Login';
 import Dashboard from './components/Dashboard';
+import Workspace from './components/Workspace';
+import PersonnelManagement from './components/PersonnelManagement';
 import TrainingSystem from './components/TrainingSystem';
-import AgentManagement from './components/AgentManagement';
 import MyFiles from './components/MyFiles';
 import FileManagement from './components/FileManagement';
-import { UserProvider, useUser, UserRole } from './context/UserContext';
+import { UserProvider, useUser, UserRole, ROLE_LABELS } from './context/UserContext';
 import AIAssistant from './components/AIAssistant';
 import './App.css';
 
@@ -65,6 +69,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const { currentUserRole, user, isAuthenticated, logout } = useUser();
   const [isPasswordModalOpen, setIsPasswordModalOpen] = React.useState(false);
+  const [isWecomModalOpen, setIsWecomModalOpen] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [form] = Form.useForm();
   const screens = useBreakpoint();
@@ -88,49 +93,87 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const getSelectedKey = () => {
     switch (location.pathname) {
       case '/dashboard': return '0';
+      case '/workspace': return 'workspace';
       case '/': return '1';
-      case '/query': return '2';
       case '/database': return '3';
-      case '/documents': return '4';
       case '/risk': return '5';
       case '/evaluation': return '6';
       case '/training': return '9';
-      case '/agents': return '10';
       case '/token-usage': return '8';
+      case '/hermes-monitor': return 'hermes-monitor';
+      case '/hermes-control': return 'hermes-control';
       case '/settings': return '7';
       case '/users': return '7';
-      default: return '0';
+      default: return 'workspace';
     }
   };
 
-  const isGuest = currentUserRole === UserRole.GUEST;
+  const isAdmin = currentUserRole === UserRole.ADMIN;
+  const isSenior = currentUserRole === UserRole.PROJECT_MANAGER;
+  const canUseFull = isAdmin || isSenior;
+  const roleLabel = ROLE_LABELS[currentUserRole] || currentUserRole;
 
   const menuItems = [
-    { key: '0', icon: <DashboardOutlined />, label: <Link to="/dashboard" onClick={() => setMobileMenuOpen(false)}>工作台</Link> },
-    { key: '1', icon: <ProjectOutlined />, label: <Link to="/" onClick={() => setMobileMenuOpen(false)}>项目管理</Link> },
-    { key: '2', icon: <SearchOutlined />, label: <Link to="/query" onClick={() => setMobileMenuOpen(false)}>智能查询</Link> },
-    { key: '3', icon: <DatabaseOutlined />, label: <Link to="/database" onClick={() => setMobileMenuOpen(false)}>知识库</Link> },
-    { key: '4', icon: <FileOutlined />, label: <Link to="/documents" onClick={() => setMobileMenuOpen(false)}>文件编辑</Link> },
-    { key: '5', icon: <SafetyCertificateOutlined />, label: <Link to="/risk" onClick={() => setMobileMenuOpen(false)}>风险预警</Link> },
-    ...(!isGuest ? [
-      { key: '6', icon: <BarChartOutlined />, label: <Link to="/evaluation" onClick={() => setMobileMenuOpen(false)}>后评价</Link> },
-      { key: '9', icon: <ReadOutlined />, label: <Link to="/training" onClick={() => setMobileMenuOpen(false)}>培训学习</Link> },
-      { key: '10', icon: <RobotOutlined />, label: <Link to="/agents" onClick={() => setMobileMenuOpen(false)}>智能体</Link> },
+    // 首页 section — only for Senior Admin and above
+    ...(canUseFull ? [
+      {
+        type: 'group' as const,
+        key: 'group-home',
+        label: <span style={{ color: '#f59e0b', fontSize: 11, fontWeight: 600, letterSpacing: 2 }}>首 页</span>,
+        children: [
+          { key: '0', icon: <HomeOutlined />, label: <Link to="/dashboard" onClick={() => setMobileMenuOpen(false)}>系统总览</Link> },
+        ],
+      },
     ] : []),
-    { key: '8', icon: <AreaChartOutlined />, label: <Link to="/token-usage" onClick={() => setMobileMenuOpen(false)}>流量统计</Link> },
+    // 工作台 section — all users
+    {
+      type: 'group' as const,
+      key: 'group-workspace',
+      label: <span style={{ color: '#00d4ff', fontSize: 11, fontWeight: 600, letterSpacing: 2 }}>工作台</span>,
+      children: [
+        { key: 'workspace', icon: <ScheduleOutlined />, label: <Link to="/workspace" onClick={() => setMobileMenuOpen(false)}>工作台</Link> },
+        { key: '1', icon: <ProjectOutlined />, label: <Link to="/projects" onClick={() => setMobileMenuOpen(false)}>项目管理</Link> },
+        { key: '3', icon: <DatabaseOutlined />, label: <Link to="/database" onClick={() => setMobileMenuOpen(false)}>知识库</Link> },
+        { key: '5', icon: <SafetyCertificateOutlined />, label: <Link to="/risk" onClick={() => setMobileMenuOpen(false)}>风险预警</Link> },
+        ...(canUseFull ? [
+          { key: 'personnel', icon: <TeamOutlined />, label: <Link to="/personnel" onClick={() => setMobileMenuOpen(false)}>人员管理</Link> },
+        ] : []),
+        ...(canUseFull ? [
+          { key: '6', icon: <BarChartOutlined />, label: <Link to="/evaluation" onClick={() => setMobileMenuOpen(false)}>后评价</Link> },
+          { key: '9', icon: <ReadOutlined />, label: <Link to="/training" onClick={() => setMobileMenuOpen(false)}>培训学习</Link> },
+        ] : []),
+        ...(isAdmin ? [
+          { key: '8', icon: <AreaChartOutlined />, label: <Link to="/token-usage" onClick={() => setMobileMenuOpen(false)}>流量统计</Link> },
+          { key: '7', icon: <SettingOutlined />, label: <Link to="/settings" onClick={() => setMobileMenuOpen(false)}>系统设置</Link> },
+        ] : []),
+      ],
+    },
+    // Hermes 中心 — admin only
+    ...(isAdmin ? [
+      {
+        type: 'group' as const,
+        key: 'group-hermes',
+        label: <span style={{ color: '#6366f1', fontSize: 11, fontWeight: 600, letterSpacing: 2 }}>Hermes 中心</span>,
+        children: [
+          { key: 'hermes-monitor', icon: <DashboardOutlined />, label: <Link to="/hermes-monitor" onClick={() => setMobileMenuOpen(false)}>Hermes 监控</Link> },
+          { key: 'hermes-control', icon: <RobotOutlined />, label: <Link to="/hermes-control" onClick={() => setMobileMenuOpen(false)}>通道管理</Link> },
+        ],
+      },
+    ] : []),
   ];
 
-  if (currentUserRole === UserRole.ADMIN) {
-    menuItems.push({ key: '7', icon: <SettingOutlined />, label: <Link to="/settings" onClick={() => setMobileMenuOpen(false)}>系统设置</Link> });
-  }
-
   const userMenuItems = [
-    { key: 'my-files', icon: <FolderOutlined />, label: '我的文件',
-      onClick: () => window.location.href = '/my-files' },
-    ...(currentUserRole === UserRole.ADMIN ? [
-      { key: 'file-management', icon: <FolderOutlined />, label: '文件管理',
-        onClick: () => window.location.href = '/file-management' },
+    {
+      key: 'my-files', icon: <FolderOutlined />, label: '我的文件',
+      onClick: () => window.location.href = '/my-files',
+    },
+    ...(isAdmin ? [
+      {
+        key: 'file-management', icon: <FolderOutlined />, label: '文件管理',
+        onClick: () => window.location.href = '/file-management',
+      },
     ] : []),
+    { key: 'wecom', icon: <LinkOutlined />, label: '企业微信绑定', onClick: () => setIsWecomModalOpen(true) },
     { key: 'password', icon: <LockOutlined />, label: '修改密码', onClick: () => setIsPasswordModalOpen(true) },
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: logout },
   ];
@@ -167,7 +210,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         </div>
         <div style={{ overflow: 'hidden' }}>
           <div style={{ color: '#f1f5f9', fontWeight: 600, fontSize: 15, lineHeight: 1.3, whiteSpace: 'nowrap' }}>
-            GuankuLLM
+            管理工作台
           </div>
           <div style={{ color: '#64748b', fontSize: 11, lineHeight: 1.3 }}>
             智能工程管理平台
@@ -283,7 +326,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                   {user?.full_name || 'User'}
                 </Text>
                 {!isMobile && (
-                  <Text type="secondary" style={{ fontSize: 11 }}>{currentUserRole}</Text>
+                  <Text type="secondary" style={{ fontSize: 11 }}>{user?.notes || roleLabel}</Text>
                 )}
               </div>
             </Space>
@@ -324,7 +367,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                 fontSize: 11,
               }}
             >
-              <div>©2026 GuankuLLM Engineering Consulting System</div>
+              <div>©2026 管理工作台</div>
               <div style={{ marginTop: 6 }}>
                 <Space
                   orientation={isMobile ? 'vertical' : 'horizontal'}
@@ -393,8 +436,23 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <Modal title="企业微信绑定" open={isWecomModalOpen} onCancel={() => setIsWecomModalOpen(false)} footer={null} width={isMobile ? '92vw' : 480}>
+        <WeComBindingWidget />
+      </Modal>
     </Layout>
   );
+};
+
+// HomeRedirect: routes based on role — 高级管理员及以上默认进首页，其余进工作台
+const HomeRedirect: React.FC = () => {
+  const { currentUserRole } = useUser();
+  const isAdmin = currentUserRole === UserRole.ADMIN;
+  const isSenior = currentUserRole === UserRole.PROJECT_MANAGER;
+  if (isAdmin || isSenior) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <Navigate to="/workspace" replace />;
 };
 
 const App: React.FC = () => {
@@ -404,23 +462,24 @@ const App: React.FC = () => {
         <MainLayout>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/" element={<HomeRedirect />} />
             <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/" element={<ProjectList />} />
+            <Route path="/workspace" element={<Workspace />} />
+            <Route path="/personnel" element={<PersonnelManagement />} />
+            <Route path="/projects" element={<ProjectList />} />
             <Route path="/projects/:id" element={<ProjectDetail />} />
-            <Route path="/query" element={<SmartQuery />} />
             <Route path="/database" element={<DatabaseModule />} />
-            <Route path="/documents" element={<DocumentEditor />} />
             <Route path="/risk" element={<RiskSystem />} />
             <Route path="/evaluation" element={<PostEvaluation />} />
             <Route path="/training" element={<TrainingSystem />} />
-            <Route path="/agents" element={<AgentManagement />} />
             <Route path="/my-files" element={<MyFiles />} />
             <Route path="/file-management" element={<FileManagement />} />
             <Route path="/token-usage" element={<TokenUsagePage />} />
-            <Route path="/test-features" element={<Navigate to="/token-usage" replace />} />
+            <Route path="/hermes-control" element={<HermesControl />} />
+            <Route path="/hermes-monitor" element={<HermesMonitor />} />
             <Route path="/settings" element={<SystemSettings />} />
             <Route path="/users" element={<Navigate to="/settings" replace />} />
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            <Route path="*" element={<HomeRedirect />} />
           </Routes>
         </MainLayout>
       </Router>

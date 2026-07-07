@@ -3,9 +3,10 @@ from apscheduler.triggers.cron import CronTrigger
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
-from urllib.parse import urljoin
 import html
+import json as json_mod
 import logging
+import os
 import re
 import requests
 import xml.etree.ElementTree as ET
@@ -30,16 +31,13 @@ CHINANEWS_FEEDS = [
     "http://www.chinanews.com.cn/rss/finance.xml",
 ]
 
-BEIJING_POLICY_SOURCES = [
-    {
-        "url": "https://www.beijing.gov.cn/ywdt/gzdt/",
-        "type": "北京要闻",
-    },
-    {
-        "url": "https://www.beijing.gov.cn/ywdt/gqrd/",
-        "type": "各区重点新闻",
-    },
-]
+# Hermes 配置（用于政策要闻）
+HERMES_ENABLED = os.environ.get("HERMES_ENABLED", "true").lower() in ("true", "1", "yes")
+HERMES_BIN = os.environ.get(
+    "HERMES_BIN",
+    "/usr/local/bin/hermes",
+)
+HERMES_TIMEOUT = int(os.environ.get("HERMES_TIMEOUT", "120"))
 
 
 def _strip_html(value: str) -> str:
@@ -72,20 +70,6 @@ def _normalize_date(value: str) -> str:
     dt = _parse_pub_date(value)
     if dt:
         return dt.strftime("%Y-%m-%d")
-    return datetime.now().strftime("%Y-%m-%d")
-
-
-def _extract_date_from_text_or_url(text: str, url: str) -> str:
-    date_match = re.search(r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})", text or "")
-    if date_match:
-        yyyy, mm, dd = date_match.groups()
-        return f"{int(yyyy):04d}-{int(mm):02d}-{int(dd):02d}"
-
-    url_match = re.search(r"/(20\d{2})/(\d{2})-(\d{2})/", url or "")
-    if url_match:
-        yyyy, mm, dd = url_match.groups()
-        return f"{yyyy}-{mm}-{dd}"
-
     return datetime.now().strftime("%Y-%m-%d")
 
 
@@ -132,43 +116,102 @@ def _fetch_chinanews_items() -> List[Dict[str, Any]]:
     return items
 
 
-def _extract_anchor_items(page_url: str, section_type: str) -> List[Dict[str, Any]]:
-    try:
-        html_text = _http_get(page_url, timeout=12)
-    except Exception as exc:
-        logger.warning(f"Failed to fetch beijing source {page_url}: {exc}")
+def _call_hermes_for_policies() -> List[Dict[str, Any]]:
+    """
+    通过 Hermes Agent 获取近期政策要闻。
+    Hermes 具备网络搜索和内容提取能力，能够处理复杂的政府网站结构。
+    """
+    if not HERMES_ENABLED:
+        logger.info("Hermes is disabled, skipping policy fetch via Hermes.")
         return []
 
-    anchors = re.findall(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html_text, flags=re.IGNORECASE | re.DOTALL)
-    items: List[Dict[str, Any]] = []
+    prompt = (
+        "请搜索并整理近一周内中国工程建设领域的重要政策要闻，重点关注：\n"
+        "1. 住建部、发改委、交通部等部委发布的最新政策文件\n"
+        "2. 北京市及其他主要省市发布的工程建设相关法规\n"
+        "3. 行业标准更新、资质管理变化等\n\n"
+        "请以 JSON 数组格式返回，每条包含以下字段：\n"
+        "- title: 政策标题\n"
+        "- dept: 发布部门\n"
+        "- type: 政策类型（如：部门规章、通知公告、标准规范、政策解读）\n"
+        "- date: 发布日期（YYYY-MM-DD）\n"
+        "- url: 原文链接（如有）\n"
+        "- summary: 简要摘要（50字以内）\n\n"
+        "返回格式示例：\n"
+        '[{"title": "关于进一步加强...", "dept": "住建部", "type": "通知公告", "date": "2026-06-15", "url": "https://...", "summary": "..."}]\n\n'
+        "只返回 JSON 数组，不要添加任何其他文字。共返回 10-15 条。"
+    )
 
-    for href, raw_title in anchors:
-        title = _strip_html(raw_title)
-        if not title or len(title) < 8:
-            continue
-        if title in {"更多", "更多>>"}:
-            continue
-
-        full_url = urljoin(page_url, href)
-        if "beijing.gov.cn" not in full_url:
-            continue
-        if "/ywdt/" not in full_url:
-            continue
-        if not full_url.endswith(".shtml"):
-            continue
-
-        items.append(
-            {
-                "title": title,
-                "dept": "首都之窗",
-                "type": section_type,
-                "date": _extract_date_from_text_or_url(title, full_url),
-                "url": full_url,
-                "summary": title[:120],
-            }
+    try:
+        import subprocess
+        logger.info("Fetching policy news via Hermes...")
+        result = subprocess.run(
+            [HERMES_BIN, "-z", prompt, "--accept-hooks"],
+            capture_output=True,
+            text=True,
+            timeout=HERMES_TIMEOUT,
+            encoding="utf-8",
+            errors="replace",
         )
 
-    return items
+        if result.returncode != 0:
+            stderr = result.stderr[:300] if result.stderr else "unknown"
+            logger.warning(f"Hermes policy fetch failed (exit {result.returncode}): {stderr}")
+            return []
+
+        raw_output = result.stdout.strip()
+        if not raw_output:
+            logger.warning("Hermes returned empty policy response.")
+            return []
+
+        # 从 Hermes 输出中提取 JSON 数组
+        json_str = raw_output
+        if "```json" in json_str:
+            json_str = json_str.split("```json")[1].split("```")[0]
+        elif "```" in json_str:
+            json_str = json_str.split("```")[1].split("```")[0]
+
+        # 尝试找到 JSON 数组起始位置
+        bracket_start = json_str.find("[")
+        bracket_end = json_str.rfind("]")
+        if bracket_start != -1 and bracket_end > bracket_start:
+            json_str = json_str[bracket_start:bracket_end + 1]
+
+        policies = json_mod.loads(json_str)
+        if not isinstance(policies, list):
+            logger.warning("Hermes policy response is not a list.")
+            return []
+
+        # 规范化并分配 ID
+        valid_policies = []
+        for idx, p in enumerate(policies):
+            if not isinstance(p, dict) or not p.get("title"):
+                continue
+            valid_policies.append({
+                "id": 101 + idx,
+                "title": str(p.get("title", "")),
+                "dept": str(p.get("dept", "相关部门")),
+                "type": str(p.get("type", "政策法规")),
+                "date": str(p.get("date", datetime.now().strftime("%Y-%m-%d"))),
+                "url": str(p.get("url", "#")),
+                "summary": str(p.get("summary", ""))[:120],
+            })
+
+        logger.info(f"Hermes returned {len(valid_policies)} policy items.")
+        return valid_policies[:15]
+
+    except subprocess.TimeoutExpired:
+        logger.warning("Hermes policy fetch timed out.")
+        return []
+    except FileNotFoundError:
+        logger.warning(f"Hermes binary not found at: {HERMES_BIN}")
+        return []
+    except json_mod.JSONDecodeError as e:
+        logger.warning(f"Hermes policy response is not valid JSON: {e}")
+        return []
+    except Exception as e:
+        logger.warning(f"Hermes policy fetch error: {e}")
+        return []
 
 
 def _build_news_list() -> List[Dict[str, Any]]:
@@ -189,28 +232,8 @@ def _build_news_list() -> List[Dict[str, Any]]:
 
 
 def _build_policy_list() -> List[Dict[str, Any]]:
-    candidates: List[Dict[str, Any]] = []
-    for source in BEIJING_POLICY_SOURCES:
-        candidates.extend(_extract_anchor_items(source["url"], source["type"]))
-
-    # Keep recent items first when date is parseable.
-    def _sort_key(value: Dict[str, Any]) -> str:
-        return value.get("date") or "1900-01-01"
-
-    deduped: List[Dict[str, Any]] = []
-    seen = set()
-    for item in sorted(candidates, key=_sort_key, reverse=True):
-        key = (item["title"], item["url"])
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(item)
-        if len(deduped) >= 20:
-            break
-
-    for idx, item in enumerate(deduped):
-        item["id"] = 101 + idx
-    return deduped
+    """通过 Hermes Agent 获取政策要闻。"""
+    return _call_hermes_for_policies()
 
 
 def _apply_cache(news: List[Dict[str, Any]], policies: List[Dict[str, Any]], message: str, status: str) -> None:
@@ -221,8 +244,7 @@ def _apply_cache(news: List[Dict[str, Any]], policies: List[Dict[str, Any]], mes
     NEWS_CACHE["message"] = message
     NEWS_CACHE["sources"] = [
         "中国新闻网（今日要闻）",
-        "首都之窗-要闻动态（北京要闻）",
-        "首都之窗-要闻动态（各区重点新闻）",
+        "Hermes Agent — 政策要闻智能检索",
     ]
 
 
@@ -232,8 +254,8 @@ def fetch_construction_news() -> None:
     policies = _build_policy_list()
 
     if news or policies:
-        _apply_cache(news[:15], policies[:15], "已更新（规则抓取，无AI分析）", "ready")
-        logger.info("News updated successfully with pure crawler/rule pipeline.")
+        _apply_cache(news[:15], policies[:15], "已更新（新闻RSS抓取 + Hermes政策检索）", "ready")
+        logger.info("News updated: RSS for chinanews, Hermes for policies.")
         return
 
     NEWS_CACHE["status"] = "degraded"

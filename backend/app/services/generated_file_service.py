@@ -3,9 +3,12 @@
 提供文件 CRUD、auto_save 钩子、格式模板管理、文件生成与下载。
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os
+import re
 from datetime import datetime
 from typing import List, Optional
 
@@ -18,9 +21,58 @@ from app.models.generated_file import (
     FormatTemplateCreate,
     FormatTemplateUpdate,
 )
+from app.models.user import User
 from app.services.file_agent import generate_file
 
 logger = logging.getLogger(__name__)
+
+# ─── 口语化表达清洗与文件判定 ───────────────────────────────
+
+# 口语化开头模式：LLM 在生成文件前常会加一段说明
+_PREAMBLE_PATTERNS: list[re.Pattern] = [
+    re.compile(r"^好的[，。！,!.].*?\n", re.IGNORECASE),
+    re.compile(r"^好的\s*\n", re.IGNORECASE),
+    re.compile(r"^根据(?:您|你)的?(?:需求|要求|描述|提问|问题).*?(?:已经|已|立刻|马上|现在).*?(?:生成|完成|创建|准备|编写|撰写).*?[：:]\s*\n", re.IGNORECASE),
+    re.compile(r"^我.*?为你.*?(?:生成|创建|准备|编写|撰写|整理|输出|制作).*?[：:]\s*\n", re.IGNORECASE),
+    re.compile(r"^以下(?:是|为).*?(?:文件|内容|报告|表格|文档).*?[：:]\s*\n", re.IGNORECASE),
+    re.compile(r"^请查收.*?(?:文件|内容|报告).*?[：:。]\s*\n", re.IGNORECASE),
+    re.compile(r"^收到.*?(?:马上|立刻).*?(?:处理|生成).*?\n", re.IGNORECASE),
+    re.compile(r"^(?:好的|没问题|可以|当然|OK)[!！,，。.]*\s*$", re.IGNORECASE),
+    re.compile(r"^为您.*?(?:生成|准备|输出).*?\n", re.IGNORECASE),
+]
+
+# 口语化结尾模式：LLM 在生成文件后常会加一段客套话
+_POSTAMBLE_PATTERNS: list[re.Pattern] = [
+    re.compile(r"\n以上(?:是|为|即).*?(?:内容|文件|报告|表格|文档|WBS|分解).*?[。！!]", re.IGNORECASE),
+    re.compile(r"\n希望.*?(?:帮助|有用|满意|对您).*?[。！!]", re.IGNORECASE),
+    re.compile(r"\n如有.*?(?:问题|疑问|需要|不清楚|不明白).*?[。！!]", re.IGNORECASE),
+    re.compile(r"\n如果.*?(?:需要|想要|觉得|认为).*?[。！!]", re.IGNORECASE),
+    re.compile(r"\n请.*?(?:告知|提出|联系|随时|查看|审阅|指正).*?[。！!]", re.IGNORECASE),
+    re.compile(r"\n(?:祝|祝愿|祝您).*?[。！!]?", re.IGNORECASE),
+    re.compile(r"\n(?:此致|敬礼|顺颂|商祺).*", re.IGNORECASE),
+]
+
+# 明确的"文件"标志：当 LLM 明确标注这是完整文件时，视为可信信号
+_FILE_INDICATOR_PATTERNS: list[re.Pattern] = [
+    re.compile(r"以下是完整(?:的)?(?:文件|内容|报告|表格|文档|WBS|分解)", re.IGNORECASE),
+    re.compile(r"完整(?:文件|内容|报告)(?:如下|：|:)", re.IGNORECASE),
+    re.compile(r"(?:文件|报告|文档)(?:内容)?如下[：:]", re.IGNORECASE),
+    re.compile(r"生成(?:的|了)(?:完整)?(?:文件|内容|报告|文档)", re.IGNORECASE),
+]
+
+# 仅限通用模块（chat/agent）：判断是否可视为"文件"的结构信号
+_FILE_STRUCTURAL_MIN_HEADINGS = 3
+_FILE_STRUCTURAL_MIN_LENGTH = 500
+_FILE_STRUCTURAL_MIN_TABLE_PIPES = 10
+_FILE_STRUCTURAL_MIN_TABLE_LENGTH = 300
+
+# 功能性模块：这些模块的输出本身就是结构化内容，始终允许保存
+_FUNCTIONAL_MODULES = frozenset({
+    "project", "evaluation", "risk", "knowledge",
+    "editor", "training", "contract", "contracts", "cost",
+    "wbs", "file_check", "supplier",
+    "hermes", "hermes_file",
+})
 
 DEFAULT_DOCX_CONFIG_OFFICIAL = {
     "name": "公文格式",
@@ -156,6 +208,116 @@ def _seed_default_formats(session: Session) -> None:
 class GeneratedFileService:
     """已生成文件业务服务。"""
 
+    # ─── 文件判定与清洗 ─────────────────────────────────────
+
+    @staticmethod
+    def _has_file_indicators(content_text: str) -> bool:
+        """检查文本中是否包含明确的"文件"信号。"""
+        for pattern in _FILE_INDICATOR_PATTERNS:
+            if pattern.search(content_text):
+                return True
+        return False
+
+    @staticmethod
+    def _has_structural_indicators(content_text: str) -> bool:
+        """检查文本是否具有结构化文件特征（标题、表格、代码块等）。"""
+        # 多个 markdown 标题 + 足够长 → 类似文档
+        heading_count = len(re.findall(r"^#{1,4}\s", content_text, re.MULTILINE))
+        if heading_count >= _FILE_STRUCTURAL_MIN_HEADINGS and len(content_text) >= _FILE_STRUCTURAL_MIN_LENGTH:
+            return True
+
+        # 含有表格（多个管道符）
+        if content_text.count("|") >= _FILE_STRUCTURAL_MIN_TABLE_PIPES and len(content_text) >= _FILE_STRUCTURAL_MIN_TABLE_LENGTH:
+            return True
+
+        # 含有代码块且长度可观
+        if "```" in content_text and len(content_text) >= _FILE_STRUCTURAL_MIN_LENGTH:
+            return True
+
+        return False
+
+    @staticmethod
+    def _is_file_worthy(content_text: str, source_module: str) -> bool:
+        """
+        判断一段 AI 生成内容是否值得保存为"文件"。
+
+        规则:
+        - 功能性模块（project, evaluation, risk, ...）：始终视为文件内容，允许保存
+        - 通用模块（chat, agent）：必须通过文件信号检测才允许保存
+        """
+        if source_module in _FUNCTIONAL_MODULES:
+            return True
+
+        # 通用模块：必须有明确的文件信号
+        if GeneratedFileService._has_file_indicators(content_text):
+            return True
+        if GeneratedFileService._has_structural_indicators(content_text):
+            return True
+
+        return False
+
+    @staticmethod
+    def _clean_content(content_text: str) -> str:
+        """
+        清洗 LLM 输出中的口语化开头和结尾，只保留核心文件内容。
+
+        处理策略:
+        1. 去除开头的口语化说明行（"好的，我已经生成了..."）
+        2. 去除结尾的客套话（"以上是...，如有问题请告知"）
+        3. 如果整个内容被 ```markdown / ``` 包裹，去除外层包裹
+        """
+        cleaned = content_text.strip()
+
+        # 1. 去除 markdown 代码块包裹（只包裹整个内容的）
+        if cleaned.startswith("```") and cleaned.endswith("```"):
+            inner = cleaned[3:-3].strip()
+            # 去除语言标识行（如 ```markdown）
+            if "\n" in inner:
+                first_line, rest = inner.split("\n", 1)
+                if first_line.strip().isalpha():
+                    cleaned = rest.strip()
+                else:
+                    cleaned = inner
+            else:
+                cleaned = inner
+
+        # 2. 逐行去除口语化开头
+        for _ in range(6):  # 最多去除 6 行开头废话
+            matched = False
+            for pattern in _PREAMBLE_PATTERNS:
+                m = pattern.match(cleaned)
+                if m:
+                    cleaned = cleaned[m.end():].strip()
+                    matched = True
+                    break
+            if not matched:
+                break
+
+        # 3. 去除口语化结尾（仅在末尾 20% 范围内匹配，避免误删正文）
+        for _ in range(6):  # 最多去除 6 行结尾废话
+            matched = False
+            for pattern in _POSTAMBLE_PATTERNS:
+                # 收集所有匹配，只取最后一个且位于末尾区域
+                all_matches = list(pattern.finditer(cleaned))
+                if not all_matches:
+                    continue
+                # 只保留在最后 25% 位置内的匹配
+                tail_start = int(len(cleaned) * 0.75)
+                tail_matches = [m for m in all_matches if m.start() >= tail_start]
+                if not tail_matches:
+                    continue
+                # 取最后一个匹配
+                last_match = tail_matches[-1]
+                cleaned = cleaned[:last_match.start()].rstrip()
+                matched = True
+                break
+            if not matched:
+                break
+
+        return cleaned.strip()
+
+    # ─── 自动保存 ───────────────────────────────────────────
+
     @staticmethod
     def auto_save(
         user_id: int,
@@ -166,7 +328,11 @@ class GeneratedFileService:
     ) -> Optional[GeneratedFile]:
         """
         AI 生成内容自动保存。
-        如果内容为空或仅包含错误信息，不保存。
+
+        保存前会:
+        1. 过滤错误信息和过短内容
+        2. 判断内容是否达到"文件"标准（通用模块需通过文件信号检测）
+        3. 清洗口语化开头和结尾
         """
         if not content_text or len(content_text.strip()) < 10:
             return None
@@ -176,12 +342,26 @@ class GeneratedFileService:
         if any(stripped.startswith(m) for m in error_markers):
             return None
 
+        # 通用模块的文件价值判定
+        if not GeneratedFileService._is_file_worthy(stripped, source_module):
+            logger.info(
+                "auto_save skipped: content does not meet file threshold "
+                "(source_module=%s, len=%d)",
+                source_module, len(stripped),
+            )
+            return None
+
+        # 清洗口语化内容
+        cleaned = GeneratedFileService._clean_content(stripped)
+        if len(cleaned) < 10:
+            return None
+
         try:
             with Session(engine) as session:
                 gf = GeneratedFile(
                     user_id=user_id,
                     title=title[:200],
-                    content_text=content_text,
+                    content_text=cleaned,
                     source_module=source_module,
                     source_id=source_id,
                 )
@@ -254,6 +434,8 @@ class GeneratedFileService:
         user_id: int,
         file_type: str,
         format_template_id: Optional[int] = None,
+        current_user: Optional[User] = None,
+        session: Optional[Session] = None,
     ) -> str:
         """
         为已保存的文本内容生成格式化文件。
@@ -286,6 +468,8 @@ class GeneratedFileService:
             format_config=format_config,
             output_filename=output_filename,
             user_id=user_id,
+            current_user=current_user,
+            session=session,
         )
 
         with Session(engine) as session:

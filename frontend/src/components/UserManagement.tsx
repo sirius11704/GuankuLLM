@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Table, Button, Modal, Form, Input, Select, Tag, message, Card, Space, InputNumber, Row, Col } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import client from '../api/client';
-import { UserRole } from '../context/UserContext';
+import { UserRole, ROLE_LABELS } from '../context/UserContext';
 import type { User } from '../types';
 
 const { Option } = Select;
@@ -56,15 +56,32 @@ const UserManagement: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleDelete = async (id: number) => {
-    try {
-      await client.delete(`/users/${id}`);
-      message.success('User deleted');
-      fetchUsers();
-    } catch (error) {
-      console.error(error);
-      message.error('Failed to delete user');
-    }
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+
+  const handleDelete = async (id: number, username: string) => {
+    Modal.confirm({
+      title: '⚠️ 删除用户确认',
+      content: (
+        <div>
+          <p>正在删除用户 <b style={{ color: '#ff4d4f' }}>{username}</b> (ID: {id})</p>
+          <p>此操作不可撤销，删除后数据无法恢复。</p>
+          <p style={{ marginTop: 12 }}>请输入 <b>DELETE</b> 确认：</p>
+          <Input placeholder="输入 DELETE 确认" onChange={(e) => setDeleteConfirmText(e.target.value)} style={{ marginTop: 4 }} autoFocus />
+        </div>
+      ),
+      okText: '确认删除',
+      okType: 'danger',
+      okButtonProps: { disabled: deleteConfirmText !== 'DELETE' },
+      onOk: async () => {
+        try {
+          await client.delete(`/users/${id}`);
+          message.success('用户已删除');
+          setDeleteConfirmText('');
+          fetchUsers();
+        } catch (error) { message.error('删除失败'); }
+      },
+      onCancel: () => setDeleteConfirmText(''),
+    });
   };
 
   const columns = [
@@ -81,15 +98,11 @@ const UserManagement: React.FC = () => {
     },
     { title: '职称', dataIndex: 'title', key: 'title' },
     { 
-      title: '角色', 
-      dataIndex: 'role', 
-      key: 'role',
-      render: (role: UserRole) => {
-        let color = 'blue';
-        if (role === UserRole.ADMIN) color = 'red';
-        if (role === UserRole.PROJECT_MANAGER) color = 'gold';
-        return <Tag color={color}>{role}</Tag>;
-      }
+      title: '角色', dataIndex: 'role', key: 'role',
+      render: (role: string) => {
+        const cmap: Record<string,string>={'Administrator':'red','Project Manager':'gold','Professional Engineer':'blue','Guest':'default'};
+        return <Tag color={cmap[role]||'blue'}>{ROLE_LABELS[role]||role}</Tag>;
+      },
     },
     { 
         title: '专业特长', 
@@ -110,13 +123,14 @@ const UserManagement: React.FC = () => {
       key: 'is_active',
       render: (active: boolean) => <Tag color={active ? 'green' : 'red'}>{active ? 'Active' : 'Inactive'}</Tag>
     },
+    { title: '备注', dataIndex: 'notes', key: 'notes', render: (t: string|null) => t || '-' },
     {
       title: '操作',
       key: 'actions',
       render: (_: any, record: User) => (
         <Space>
           <Button icon={<EditOutlined />} size="small" onClick={() => handleEdit(record)} />
-          <Button icon={<DeleteOutlined />} size="small" danger onClick={() => handleDelete(record.id)} />
+          <Button icon={<DeleteOutlined />} size="small" danger onClick={() => handleDelete(record.id, record.username)} />
         </Space>
       )
     }
@@ -124,7 +138,7 @@ const UserManagement: React.FC = () => {
 
   return (
     <div style={{ padding: 24 }}>
-      <Card title="人员/专家库管理" extra={
+      <Card title="用户管理" extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditingUser(null); form.resetFields(); setIsModalOpen(true); }}>
           新增人员
         </Button>
@@ -173,8 +187,8 @@ const UserManagement: React.FC = () => {
             <Col span={12}>
                 <Form.Item name="role" label="角色" rules={[{ required: true }]}>
                     <Select>
-                    {Object.values(UserRole).map(role => (
-                        <Option key={role} value={role}>{role}</Option>
+                    {Object.entries(UserRole).map(([k,v]) => (
+                        <Option key={v} value={v}>{ROLE_LABELS[v] || k}</Option>
                     ))}
                     </Select>
                 </Form.Item>
@@ -206,6 +220,10 @@ const UserManagement: React.FC = () => {
                 </Form.Item>
             </Col>
           </Row>
+
+          <Form.Item name="notes" label="备注">
+            <Input placeholder="例如：董事长、总工程师、部门经理" />
+          </Form.Item>
 
           <Form.Item name="specialties" label="专业特长 (用逗号分隔)">
             <TextArea rows={2} placeholder="例如：建筑结构, 工程造价, 暖通设计" />

@@ -3,24 +3,14 @@ import { Table, Button, Form, Input, DatePicker, message, Tag, Card, Select, Inp
 import { PlusOutlined, EditOutlined, DeleteOutlined, UploadOutlined, ProjectOutlined, EnvironmentOutlined, UserOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import client from '../api/client';
-import type { Project } from '../types';
+import type { Project, PersonnelItem } from '../types';
 import dayjs from 'dayjs';
 import { useUser, UserRole } from '../context/UserContext';
+import { pageContainer, surfaceCard, formGrid } from '../styles/utilities';
 
 const { Option } = Select;
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
-
-const pageStyle = {
-  padding: 24,
-  background: '#f5f7fb',
-  minHeight: '100%',
-};
-
-const cardStyle = {
-  borderRadius: 12,
-  boxShadow: '0 6px 18px rgba(0,0,0,0.06)',
-};
 
 const ProjectList: React.FC = () => {
   const { currentUserRole } = useUser();
@@ -30,24 +20,18 @@ const ProjectList: React.FC = () => {
   const [form] = Form.useForm();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
-  const formGridStyle: React.CSSProperties = {
-    display: 'grid',
-    gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr',
-    gap: '16px',
-  };
+  const [personnelList, setPersonnelList] = useState<PersonnelItem[]>([]);
 
   const fetchProjects = async () => {
     try {
       const response = await client.get<Project[]>('/projects/');
       setProjects(response.data);
-    } catch (error) {
-      console.error(error);
-      message.error('获取项目列表失败');
-    }
+    } catch { message.error('获取项目列表失败'); }
   };
 
   useEffect(() => {
     fetchProjects();
+    client.get<PersonnelItem[]>('/personnel/').then(r => setPersonnelList(r.data || [])).catch(() => {});
   }, []);
 
   const handleFileUpload = async (options: any, fieldName: string) => {
@@ -170,7 +154,7 @@ const ProjectList: React.FC = () => {
   ];
 
   return (
-    <div style={{ ...pageStyle, padding: isMobile ? 12 : 24 }}>
+    <div style={pageContainer(isMobile)}>
       <div style={{ marginBottom: 20, display: 'flex', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', flexDirection: isMobile ? 'column' : 'row', gap: 12 }}>
         <div>
           <Title level={isMobile ? 4 : 3} style={{ marginBottom: 4 }}>项目管理</Title>
@@ -183,7 +167,7 @@ const ProjectList: React.FC = () => {
         )}
       </div>
 
-      <Card style={cardStyle} bodyStyle={{ padding: 0 }}>
+      <Card style={surfaceCard()} bodyStyle={{ padding: 0 }}>
         <div style={{ padding: isMobile ? '14px 16px' : '16px 20px', borderBottom: '1px solid #f0f0f0', display: 'flex', alignItems: isMobile ? 'flex-start' : 'center', justifyContent: 'space-between', flexDirection: isMobile ? 'column' : 'row', gap: 8 }}>
           <Space>
             <ProjectOutlined style={{ color: '#1677ff' }} />
@@ -275,8 +259,8 @@ const ProjectList: React.FC = () => {
         }
       >
         <Form form={form} onFinish={handleCreateOrUpdate} layout="vertical">
-          <Card style={{ ...cardStyle, marginBottom: 16 }} title="项目基本信息">
-            <div style={formGridStyle}>
+          <Card style={{ ...surfaceCard(), marginBottom: 16 }} title="项目基本信息">
+            <div style={formGrid(isMobile)}>
               <Form.Item name="name" label="项目名称" rules={[{ required: true }]}>
                 <Input placeholder="请输入项目名称" />
               </Form.Item>
@@ -294,7 +278,7 @@ const ProjectList: React.FC = () => {
               <Input.TextArea rows={3} placeholder="请输入项目概况描述" />
             </Form.Item>
 
-            <div style={formGridStyle}>
+            <div style={formGrid(isMobile)}>
               <Form.Item name="location" label="项目所在地" rules={[{ required: true }]}>
                 <Input placeholder="请输入项目所在地" />
               </Form.Item>
@@ -303,7 +287,7 @@ const ProjectList: React.FC = () => {
               </Form.Item>
             </div>
 
-            <div style={formGridStyle}>
+            <div style={formGrid(isMobile)}>
               <Form.Item name="start_date" label="项目开始日期" rules={[{ required: true }]}>
                 <DatePicker style={{ width: '100%' }} />
               </Form.Item>
@@ -312,7 +296,7 @@ const ProjectList: React.FC = () => {
               </Form.Item>
             </div>
 
-            <div style={formGridStyle}>
+            <div style={formGrid(isMobile)}>
               <Form.Item name="investment_scale" label="投资规模 (万元)" rules={[{ required: true }]}>
                 <InputNumber style={{ width: '100%' }} min={0} />
               </Form.Item>
@@ -331,8 +315,8 @@ const ProjectList: React.FC = () => {
             </Form.Item>
           </Card>
 
-          <Card style={{ ...cardStyle, marginBottom: 16 }} title="建设单位信息">
-            <div style={formGridStyle}>
+          <Card style={{ ...surfaceCard(), marginBottom: 16 }} title="建设单位信息">
+            <div style={formGrid(isMobile)}>
               <Form.Item name="construction_unit_name" label="建设单位名称" rules={[{ required: true }]}>
                 <Input />
               </Form.Item>
@@ -345,7 +329,7 @@ const ProjectList: React.FC = () => {
                 </Select>
               </Form.Item>
             </div>
-            <div style={formGridStyle}>
+            <div style={formGrid(isMobile)}>
               <Form.Item name="construction_unit_credit_code" label="统一信用代码">
                 <Input />
               </Form.Item>
@@ -353,7 +337,7 @@ const ProjectList: React.FC = () => {
                 <Input />
               </Form.Item>
             </div>
-            <div style={formGridStyle}>
+            <div style={formGrid(isMobile)}>
               <Form.Item name="construction_unit_manager" label="建设单位负责人" rules={[{ required: true }]}>
                 <Input />
               </Form.Item>
@@ -363,8 +347,8 @@ const ProjectList: React.FC = () => {
             </div>
           </Card>
 
-          <Card style={cardStyle} title="立项与核准">
-            <div style={formGridStyle}>
+          <Card style={surfaceCard()} title="立项与核准">
+            <div style={formGrid(isMobile)}>
               <Form.Item name="contract_field" label="合同领域" rules={[{ required: true, message: '请选择合同领域' }]}>
                 <Select placeholder="请选择细分领域">
                   <Option value="全过程咨询">全过程咨询</Option>
@@ -383,7 +367,7 @@ const ProjectList: React.FC = () => {
                 </Select>
               </Form.Item>
             </div>
-            <div style={formGridStyle}>
+            <div style={formGrid(isMobile)}>
               <Form.Item name="approval_file_path" label="立项核准文件">
                 <Space.Compact style={{ width: '100%' }} block>
                   <Form.Item name="approval_file_path" noStyle>
@@ -398,8 +382,15 @@ const ProjectList: React.FC = () => {
                 <Input />
               </Form.Item>
             </div>
-            <Form.Item name="manager_name" label="项目负责人 (本系统)" rules={[{ required: true }]}>
-              <Input placeholder="请输入本系统项目负责人" />
+            <Form.Item name="manager_name" label="项目负责人" rules={[{ required: true, message: '请选择负责人' }]}>
+              <Select placeholder="选择系统中的人员" showSearch optionFilterProp="label"
+                notFoundContent="暂无人员，请先在人员管理中添加">
+                {personnelList.map(p => (
+                  <Select.Option key={p.id} value={p.name} label={p.name}>
+                    {p.name}{p.department ? ` (${p.department})` : ''}
+                  </Select.Option>
+                ))}
+              </Select>
             </Form.Item>
           </Card>
         </Form>

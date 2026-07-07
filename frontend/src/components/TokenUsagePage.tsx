@@ -196,6 +196,8 @@ const TokenUsagePage: React.FC = () => {
   const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
   const [adjustLoading, setAdjustLoading] = useState(false);
   const [pricingLoading, setPricingLoading] = useState(false);
+  const [hermesCoeff, setHermesCoeff] = useState<number>(1.2);
+  const [coeffLoading, setCoeffLoading] = useState(false);
   const [adminTab, setAdminTab] = useState('users');
   const [rechargeForm] = Form.useForm();
   const [adjustForm] = Form.useForm();
@@ -213,6 +215,10 @@ const TokenUsagePage: React.FC = () => {
           input_price_per_million: adminRes.data.input_price_per_million,
           output_price_per_million: adminRes.data.output_price_per_million,
         });
+        try {
+          const coeffRes = await client.get('/system/token/hermes-coefficient');
+          setHermesCoeff(coeffRes.data.coefficient);
+        } catch {}
       } else {
         setAdminDashboard(null);
       }
@@ -381,6 +387,18 @@ const TokenUsagePage: React.FC = () => {
     } finally {
       setAdjustLoading(false);
     }
+  };
+
+  const handleUpdateCoefficient = async () => {
+    try {
+      const v = parseFloat(prompt('Hermes Token 估算系数 (1.0~3.0):', String(hermesCoeff)) || String(hermesCoeff));
+      if (isNaN(v) || v < 1.0 || v > 3.0) { message.warning('系数范围: 1.0 ~ 3.0'); return; }
+      setCoeffLoading(true);
+      const res = await client.put('/system/token/hermes-coefficient', null, { params: { coefficient: v } });
+      setHermesCoeff(res.data.coefficient);
+      message.success(res.data.message);
+    } catch (e: any) { message.error(e.response?.data?.detail || '更新失败'); }
+    finally { setCoeffLoading(false); }
   };
 
   const handleUpdatePricing = async () => {
@@ -976,6 +994,15 @@ const TokenUsagePage: React.FC = () => {
                       </Card>
                     </Col>
                     <Col xs={24} xl={12}>
+                      <Card title="Hermes Token 估算系数" style={{ borderRadius: 14, marginBottom: 16 }}>
+                        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                          <Descriptions column={1} size="small" labelStyle={{ width: 100 }}>
+                            <Descriptions.Item label="当前系数"><Tag color="blue" style={{ fontSize: 16 }}>x {hermesCoeff}</Tag></Descriptions.Item>
+                            <Descriptions.Item label="说明">Hermes 每次调用：token 估算 = 基础估算 x 系数。默认 1.2，管理员可调整。</Descriptions.Item>
+                          </Descriptions>
+                          <Button icon={<SettingOutlined />} onClick={handleUpdateCoefficient} loading={coeffLoading} block>调整估算系数</Button>
+                        </Space>
+                      </Card>
                       <Card title="管理建议" style={{ borderRadius: 14 }}>
                         <List
                           dataSource={adminDashboard.recommended_actions}

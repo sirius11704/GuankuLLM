@@ -89,7 +89,7 @@ if [ ! -f /etc/nginx/ssl/selfsigned.crt ]; then
     sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
         -keyout /etc/nginx/ssl/selfsigned.key \
         -out /etc/nginx/ssl/selfsigned.crt \
-        -subj "/C=CN/ST=Beijing/L=Beijing/O=Guanku/OU=IT/CN=121.43.249.254"
+        -subj "/C=CN/ST=Beijing/L=Beijing/O=Guanku/OU=IT/CN=113.44.113.199"
 fi
 
 # CentOS usually uses /etc/nginx/conf.d/ for configs
@@ -115,5 +115,5 @@ sudo systemctl restart guanku_backend
 
 echo "------------------------------------------------"
 echo "Deployment Finished Successfully!"
-echo "Your site should be live at http://121.43.249.254"
+echo "Your site should be live at http://113.44.113.199"
 echo "------------------------------------------------"

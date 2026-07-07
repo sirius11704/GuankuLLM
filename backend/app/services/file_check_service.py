@@ -78,6 +78,7 @@ def check_file_consistency(
             current_user=current_user,
             session=session,
             usage_description="文件一致性审查",
+            lobster_agent="document_writer",
         )
         if not data:
              return FileCheckResult(overall_score=0, summary="Analysis Failed (No JSON)", issues=[], parsed_content=file_content)
@@ -110,6 +111,7 @@ def fix_document_issues(
         current_user=current_user,
         session=session,
         usage_description="文件问题修复",
+        lobster_agent="document_writer",
     )
 
 def rewrite_file_style(
@@ -153,4 +155,5 @@ def rewrite_file_style(
         current_user=current_user,
         session=session,
         usage_description="文件风格改写",
+        lobster_agent="document_writer",
     )

@@ -1,22 +1,146 @@
 """
-feishu_worker.py - Standalone subprocess for Feishu bot WebSocket.
-Runs independently of gunicorn's asyncio loop.
-One instance per bot app_id.
-"""
-import asyncio, json, logging, os, sys, time
+feishu_worker.py — Multi-bot Feishu WebSocket worker.
 
-# Setup paths
+Modes:
+  python feishu_worker.py <app_id>   — single bot (backward compat)
+  python feishu_worker.py --multi    — all enabled bots in one asyncio process
+
+Phase 2: Uses --multi for 1 process instead of N subprocesses.
+"""
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from typing import Any, Dict, Optional
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-logging.basicConfig(level=logging.INFO,
-    format="%(asctime)s [feishu-worker] %(levelname)s %(message)s")
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+logging.basicConfig(
+    level=logging.DEBUG,
+    format="%(asctime)s [feishu-worker] %(levelname)s %(message)s",
+    handlers=[
+        logging.FileHandler(os.path.join(_PROJECT_ROOT, ".feishu_worker_" + str(os.getpid()) + ".log")),
+    ],
+)
 logger = logging.getLogger("feishu.worker")
 
-def main_worker(app_id):
+
+def _pid_file(app_id: str) -> str:
+    return os.path.join(_PROJECT_ROOT, ".feishu_pid_" + app_id.replace("/", "_"))
+
+
+# ── Event handling (shared by both modes) ──
+
+def _handle_event(config: Any, event_data: Any) -> None:
+    try:
+        from app.services.feishu_event_handler import (
+            handle_text_message, handle_file_message, handle_image_message,
+        )
+        from app.database import engine
+        from app.models.feishu import FeishuUserBinding
+        from sqlmodel import Session, select
+
+        evt = event_data.event
+        message = evt.message
+        msg_type = getattr(message, "message_type", "text") or "text"
+        chat_type = getattr(message, "chat_type", "p2p") or "p2p"
+        chat_id = getattr(message, "chat_id", "") or ""
+        message_id = getattr(message, "message_id", "") or ""
+        content_str = getattr(message, "content", "{}") or "{}"
+
+        if not chat_id:
+            return
+
+        # DEBUG: log every incoming event to diagnose group @mention issue
+        mentions_raw = getattr(message, "mentions", []) or []
+        logger.info("EVENT_RAW chat_type=%s msg_type=%s chat_id=%s mentions_count=%d",
+                    chat_type, msg_type, (chat_id or "")[-10:], len(mentions_raw))
+        if logger.isEnabledFor(logging.DEBUG):
+            for i, m in enumerate(mentions_raw):
+                logger.debug("  mention[%d] keys=%s id_type=%s", i,
+                            list(m.__dict__.keys()) if hasattr(m, '__dict__') else str(type(m)),
+                            type(getattr(m, 'id', None)).__name__ if getattr(m, 'id', None) else 'None')
+
+        # Group chat: only respond when @mentioned.
+        if chat_type != "p2p":
+            mentions = getattr(message, "mentions", []) or []
+            mentioned = False
+            for m in mentions:
+                mid = getattr(m, "id", None) if hasattr(m, "id") else (m.get("id", {}) if isinstance(m, dict) else None)
+                if mid:
+                    if hasattr(mid, "app_id") and getattr(mid, "app_id", "") == config.app_id:
+                        mentioned = True; break
+                    if isinstance(mid, dict) and mid.get("app_id") == config.app_id:
+                        mentioned = True; break
+                mname = getattr(m, "name", "") or (m.get("name", "") if isinstance(m, dict) else "")
+                logger.info("MENTION_CHECK bot=%s mention_name=%s match=%s", config.bot_name, mname, mname == config.bot_name)
+                if mname == config.bot_name:
+                    mentioned = True; break
+            if not mentioned:
+                return
+
+        # Dedup by message_id
+        dedup_path = os.path.join(_PROJECT_ROOT, ".feishu_dedup_" + config.app_id.replace("/", "_"))
+        try:
+            with open(dedup_path, "r") as df:
+                seen = set(df.read().strip().split("\n"))
+        except Exception:
+            seen = set()
+        if message_id and message_id in seen:
+            return
+        if message_id:
+            seen.add(message_id)
+            if len(seen) > 200:
+                seen = set(list(seen)[-200:])
+            with open(dedup_path, "w") as df:
+                df.write("\n".join(sorted(s for s in seen if s)))
+
+        # Resolve sender
+        sender_obj = getattr(evt, "sender", None)
+        union_id = ""
+        if sender_obj:
+            sid = getattr(sender_obj, "sender_id", None)
+            if sid:
+                union_id = getattr(sid, "union_id", "") or ""
+
+        logger.info("Event | bot=%s type=%s union=%s", config.bot_name, msg_type, union_id[-12:] if union_id else "?")
+
+        with Session(engine) as session:
+            if union_id:
+                existing = session.exec(
+                    select(FeishuUserBinding).where(FeishuUserBinding.feishu_union_id == union_id)
+                ).first()
+                if not existing:
+                    session.add(FeishuUserBinding(feishu_union_id=union_id, feishu_name=union_id[-8:]))
+                    session.commit()
+
+            if msg_type == "text":
+                try: text = json.loads(content_str).get("text", "")
+                except Exception: text = content_str.strip()
+                handle_text_message(session, None, text, config, chat_id, union_id, chat_type=chat_type)
+            elif msg_type == "file":
+                fk = getattr(message, "file_key", "") or ""
+                fn = getattr(message, "file_name", "unknown") or "unknown"
+                handle_file_message(session, None, fk, fn, config, chat_id, union_id, chat_type=chat_type)
+            elif msg_type == "image":
+                ik = getattr(message, "image_key", "") or ""
+                handle_image_message(session, None, ik, config, chat_id, union_id, chat_type=chat_type)
+
+    except Exception as e:
+        logger.error("Handler err | bot=%s err=%s", getattr(config, 'bot_name', '?'), str(e)[:300])
+
+
+# ── Single bot mode ──
+
+def run_single_bot(app_id: str) -> None:
     from lark_oapi import EventDispatcherHandler
     from lark_oapi.ws import Client as WSClient
     from app.database import engine
-    from app.models.feishu import FeishuBotConfig, FeishuUserBinding
+    from app.models.feishu import FeishuBotConfig
     from sqlmodel import Session, select
 
     while True:
@@ -29,133 +153,117 @@ def main_worker(app_id):
                     )
                 ).first()
             if not config:
-                logger.warning("Bot disabled | app_id=%s", app_id)
+                logger.warning("Bot disabled | app=%s", app_id[:14])
                 time.sleep(30)
                 continue
 
-            def make_handler(cfg):
-                def handler(event_data):
-                    _handle_event(cfg, event_data)
-                return handler
+            def handler(event_data):
+                _handle_event(config, event_data)
 
             dispatcher = (
                 EventDispatcherHandler.builder("", "")
-                .register_p2_im_message_receive_v1(make_handler(config))
+                .register_p2_im_message_receive_v1(handler)
                 .build()
             )
 
-            logger.info("Worker starting | bot=%s agent=%s", config.bot_name, config.agent_key)
-            client = WSClient(
-                app_id=config.app_id,
-                app_secret=config.app_secret,
-                event_handler=dispatcher,
-            )
+            with open(_pid_file(config.app_id), "w") as pf:
+                pf.write(str(os.getpid()))
+            logger.info("Worker start | bot=%s agent=%s", config.bot_name, config.agent_key)
+
+            client = WSClient(app_id=config.app_id, app_secret=config.app_secret, event_handler=dispatcher)
             client.start()
 
         except Exception as e:
-            logger.error("Worker error | app=%s err=%s", app_id, str(e)[:300])
+            logger.error("Worker err | app=%s err=%s", app_id[:14], str(e)[:300])
             time.sleep(10)
 
 
-def _handle_event(config, event_data):
-    try:
-        evt = event_data.event
-        message = evt.message
-        msg_type = getattr(message, "message_type", "text") or "text"
-        chat_type = getattr(message, "chat_type", "p2p") or "p2p"
-        chat_id = getattr(message, "chat_id", "") or ""
-        message_id = getattr(message, "message_id", "") or ""
-        content_str = getattr(message, "content", "{}") or "{}"
+# ── Multi-bot mode (single asyncio process) ──
 
-        sender_obj = getattr(evt, "sender", None)
-        union_id = ""
-        if sender_obj:
-            sid = getattr(sender_obj, "sender_id", None)
-            if sid:
-                union_id = getattr(sid, "union_id", "") or ""
+class MultiBotManager:
+    def __init__(self) -> None:
+        self.configs: Dict[str, Any] = {}
+        self._running = True
 
-        if not chat_id:
-            return
-
-        # Only process P2P messages (sent directly to this bot).
-        # Group messages without @mention are ignored — avoids cross-bot noise.
-        if chat_type != "p2p":
-            mentions = getattr(message, "mentions", []) or []
-            mentioned = False
-            for m in mentions:
-                mid = getattr(m, "id", None) if hasattr(m, "id") else m.get("id", {}) if isinstance(m, dict) else None
-                if mid:
-                    if hasattr(mid, "app_id") and getattr(mid, "app_id", "") == config.app_id:
-                        mentioned = True
-                        break
-                    if isinstance(mid, dict) and mid.get("app_id") == config.app_id:
-                        mentioned = True
-                        break
-            if not mentioned:
-                return
-
-        # Dedup by message_id
-        dedup_file = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                  "..", "..", ".feishu_dedup_" + config.app_id.replace("/", "_"))
-        try:
-            with open(dedup_file, "r") as df:
-                data = df.read().strip()
-                seen = set(data.split("\n")) if data else set()
-        except (IOError, FileNotFoundError):
-            seen = set()
-        if message_id and message_id in seen:
-            return
-        if message_id:
-            seen.add(message_id)
-            if len(seen) > 200:
-                seen = set(list(seen)[-200:])
-            with open(dedup_file, "w") as df:
-                df.write("\n".join(sorted(s for s in seen if s)))
-
-        logger.info("Worker msg | bot=%s type=%s chat=%s", config.bot_name, msg_type, chat_type)
-
+    @staticmethod
+    def _get_bots() -> list:
         from app.database import engine
-        from app.models.feishu import FeishuUserBinding
         from sqlmodel import Session, select
+        from app.models.feishu import FeishuBotConfig
+        with Session(engine) as s:
+            return list(s.exec(
+                select(FeishuBotConfig).where(FeishuBotConfig.is_enabled == True)
+            ).all())
 
-        with Session(engine) as session:
-            # Auto-track user
-            if union_id:
-                existing = session.exec(
-                    select(FeishuUserBinding).where(FeishuUserBinding.feishu_union_id == union_id)
-                ).first()
-                if not existing:
-                    session.add(FeishuUserBinding(feishu_union_id=union_id, feishu_name=union_id[-8:]))
-                    session.commit()
+    def run(self) -> None:
+        asyncio.run(self._async_run())
 
-            from app.services.feishu_event_handler import (
-                handle_text_message, handle_file_message, handle_image_message,
-            )
+    async def _async_run(self) -> None:
+        from lark_oapi import EventDispatcherHandler
+        from lark_oapi.ws import Client as WSClient
 
-            if msg_type == "text":
-                try:
-                    cobj = json.loads(content_str)
-                    text = cobj.get("text", "")
-                except (json.JSONDecodeError, TypeError):
-                    text = content_str.strip()
-                handle_text_message(session, None, text, config, chat_id, union_id)
+        while self._running:
+            bots = self._get_bots()
+            current: set[str] = set()
+            tasks: list[asyncio.Task] = []
 
-            elif msg_type == "file":
-                fk = getattr(message, "file_key", "") or ""
-                fn = getattr(message, "file_name", "unknown") or "unknown"
-                handle_file_message(session, None, fk, fn, config, chat_id, union_id)
+            for bot in bots:
+                if not bot.app_id or not bot.app_secret:
+                    continue
+                current.add(bot.app_id)
 
-            elif msg_type == "image":
-                ik = getattr(message, "image_key", "") or ""
-                handle_image_message(session, None, ik, config, chat_id, union_id)
+                if bot.app_id in self.configs:
+                    continue  # already running
 
-    except Exception as e:
-        logger.error("Worker handler err | app=%s err=%s", config.app_id if config else "?", str(e)[:300])
+                config = bot
+                self.configs[bot.app_id] = config
+
+                def make_handler(cfg=config):
+                    return lambda d: _handle_event(cfg, d)
+
+                dispatcher = (
+                    EventDispatcherHandler.builder("", "")
+                    .register_p2_im_message_receive_v1(make_handler())
+                    .build()
+                )
+                client = WSClient(
+                    app_id=bot.app_id, app_secret=bot.app_secret,
+                    event_handler=dispatcher,
+                )
+
+                with open(_pid_file(bot.app_id), "w") as pf:
+                    pf.write(str(os.getpid()))
+
+                tasks.append(asyncio.create_task(self._run_client(bot.app_id, bot.bot_name, client)))
+                logger.info("Multi-bot start: %s (@%s)", bot.bot_name, bot.agent_key)
+
+            # Stop removed bots
+            for aid in set(self.configs) - current:
+                logger.info("Multi-bot stop: %s", aid[:14])
+                self.configs.pop(aid, None)
+                try: os.remove(_pid_file(aid))
+                except Exception: pass
+
+            await asyncio.sleep(30)
+
+    async def _run_client(self, app_id: str, name: str, client: Any) -> None:
+        loop = asyncio.get_event_loop()
+        while self._running and app_id in self.configs:
+            try:
+                await loop.run_in_executor(None, client.start)
+            except Exception as e:
+                logger.error("WS %s (%s) err: %s", name, app_id[:14], str(e)[:200])
+                await asyncio.sleep(5)
 
 
 if __name__ == "__main__":
-    app_id = sys.argv[1] if len(sys.argv) > 1 else ""
-    if not app_id:
-        logger.error("Usage: feishu_worker.py <app_id>")
+    if len(sys.argv) > 1 and sys.argv[1] == "--multi":
+        logger.info("=== Multi-bot worker starting ===")
+        with open(_pid_file("__multi__"), "w") as pf:
+            pf.write(str(os.getpid()))
+        MultiBotManager().run()
+    elif len(sys.argv) > 1:
+        run_single_bot(sys.argv[1])
+    else:
+        logger.error("Usage: feishu_worker.py <app_id> | --multi")
         sys.exit(1)
-    main_worker(app_id)

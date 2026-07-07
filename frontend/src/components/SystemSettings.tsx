@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Tabs, Form, Input, Button, Select, message, Card, Table, Tag, Typography, Space, Alert, Pagination, Empty } from 'antd';
-import { SettingOutlined, TeamOutlined, MonitorOutlined, SaveOutlined, FileTextOutlined } from '@ant-design/icons';
+import { Tabs, Form, Input, Button, Select, message, Card, Table, Tag, Typography, Space, Alert, Pagination, Empty, Switch, Divider } from 'antd';
+import { SettingOutlined, TeamOutlined, MonitorOutlined, SaveOutlined, FileTextOutlined, KeyOutlined } from '@ant-design/icons';
 import client from '../api/client';
 import UserManagement from './UserManagement';
 import dayjs from 'dayjs';
@@ -13,6 +13,9 @@ interface SystemConfig {
     active_model: string;
     deepseek_api_key: string;
     deepseek_base_url: string;
+    deepseek_model: string;
+    deepseek_thinking_enabled: string;
+    deepseek_reasoning_effort: string;
     qwen_api_key: string;
     qwen_base_url: string;
     gpt_api_key?: string;
@@ -47,14 +50,20 @@ const SystemSettings: React.FC = () => {
     const [logLoading, setLogLoading] = useState(false);
     const [updateLogs, setUpdateLogs] = useState<UpdateLogItem[]>([]);
     const [currentLogPage, setCurrentLogPage] = useState(1);
+    const [apiKeySaving, setApiKeySaving] = useState<Record<string, boolean>>({});
+    const [apiKeyValues, setApiKeyValues] = useState<Record<string, string>>({});
     const [form] = Form.useForm();
     const activeModel = Form.useWatch('active_model', form);
 
     const fetchConfig = async () => {
         try {
             const res = await client.get('/system/config');
-            setConfig(res.data);
-            form.setFieldsValue(res.data);
+            const data = res.data;
+            setConfig(data);
+            form.setFieldsValue({
+                ...data,
+                deepseek_thinking_enabled: data.deepseek_thinking_enabled === 'true' || data.deepseek_thinking_enabled === true,
+            });
         } catch (err) {
             message.error("Failed to load configuration");
         }
@@ -88,15 +97,39 @@ const SystemSettings: React.FC = () => {
         fetchUpdateLog();
     }, []);
 
-    const handleSaveConfig = async (values: SystemConfig) => {
+    const handleSaveConfig = async (values?: SystemConfig) => {
+        const formValues = values || form.getFieldsValue();
         setLoading(true);
         try {
-            await client.post('/system/config', values);
+            const payload = {
+                ...formValues,
+                deepseek_thinking_enabled: formValues.deepseek_thinking_enabled ? 'true' : 'false',
+            };
+            await client.post('/system/config', payload);
             message.success("系统配置已更新");
         } catch (err) {
             message.error("保存失败");
         } finally {
             setLoading(false);
+        }
+    };
+
+    const handleSaveApiKey = async (provider: string) => {
+        const key = apiKeyValues[provider];
+        if (!key || key.trim().length < 10) {
+            message.warning("请输入有效的 API Key（至少10个字符）");
+            return;
+        }
+        setApiKeySaving(prev => ({ ...prev, [provider]: true }));
+        try {
+            await client.put(`/system/api-keys/${provider}`, { api_key: key.trim() });
+            message.success(`${provider} API Key 已更新`);
+            setApiKeyValues(prev => ({ ...prev, [provider]: '' }));
+            fetchConfig(); // Refresh masked keys
+        } catch (err) {
+            message.error(`${provider} API Key 保存失败`);
+        } finally {
+            setApiKeySaving(prev => ({ ...prev, [provider]: false }));
         }
     };
 
@@ -128,30 +161,78 @@ const SystemSettings: React.FC = () => {
             children: (
                 <Card title="大模型配置" variant="borderless">
                     <Alert title="注意：切换模型将影响全系统的AI功能，包括WBS生成、合同分析等。" type="warning" showIcon style={{ marginBottom: 24 }} />
-                    <Form form={form} layout="vertical" onFinish={handleSaveConfig}>
                         <Form.Item name="active_model" label="当前生效模型" rules={[{ required: true }]}>
                             <Select>
-                                <Option value="deepseek">项目咨询-蒸馏 (DeepSeek)</Option>
-                                <Option value="qwen">通义-蒸馏 (Qwen3.5-Plus)</Option>
+                                <Option value="deepseek">DeepSeek</Option>
+                                <Option value="qwen">通义千问 (Qwen)</Option>
                             </Select>
                         </Form.Item>
-                        
-                        <div style={{ color: '#999', marginBottom: 24 }}>
-                            * API 密钥及服务地址已由服务器统一托管，如需修改请联系管理员。
-                        </div>
+
+                        {activeModel === 'deepseek' && (
+                            <>
+                                <Form.Item name="deepseek_model" label="DeepSeek 模型名称">
+                                    <Input placeholder="deepseek-v4-pro" />
+                                </Form.Item>
+                                <Form.Item name="deepseek_thinking_enabled" label="思考模式" valuePropName="checked">
+                                    <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+                                </Form.Item>
+                                <Form.Item name="deepseek_reasoning_effort" label="推理强度">
+                                    <Select>
+                                        <Option value="high">High</Option>
+                                        <Option value="max">Max</Option>
+                                    </Select>
+                                </Form.Item>
+                            </>
+                        )}
 
                         <Form.Item>
                             <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={loading}>
                                 保存配置
                             </Button>
                         </Form.Item>
-                    </Form>
+
+                    <Divider />
+                    <Title level={5}><KeyOutlined /> API Key 管理</Title>
+                    <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+                        修改后立即生效，新 Key 将覆盖环境变量中的配置。
+                    </Text>
+
+                    {[
+                        { provider: 'deepseek', label: 'DeepSeek', currentKey: config?.deepseek_api_key },
+                        { provider: 'qwen', label: '通义千问', currentKey: config?.qwen_api_key },
+                        { provider: 'gpt', label: 'OpenAI (GPT)', currentKey: config?.gpt_api_key },
+                        { provider: 'gemini', label: 'Google Gemini', currentKey: config?.gemini_api_key },
+                    ].map(({ provider, label, currentKey }) => (
+                        <div key={provider} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginBottom: 12 }}>
+                            <div style={{ flex: 1 }}>
+                                <Text strong>{label}</Text>
+                                <div style={{ fontSize: 12, color: '#999', marginBottom: 4 }}>
+                                    当前：{currentKey || '未配置'}
+                                </div>
+                                <Input.Password
+                                    placeholder={`输入新的 ${label} API Key`}
+                                    value={apiKeyValues[provider] || ''}
+                                    onChange={e => setApiKeyValues(prev => ({ ...prev, [provider]: e.target.value }))}
+                                    onPressEnter={() => handleSaveApiKey(provider)}
+                                />
+                            </div>
+                            <Button
+                                type="primary"
+                                size="small"
+                                loading={apiKeySaving[provider]}
+                                onClick={() => handleSaveApiKey(provider)}
+                                style={{ marginTop: 22 }}
+                            >
+                                保存
+                            </Button>
+                        </div>
+                    ))}
                 </Card>
             )
         },
         {
             key: '2',
-            label: <span><TeamOutlined />人员库管理</span>,
+            label: <span><TeamOutlined />用户管理</span>,
             children: <UserManagement />
         },
         {
@@ -211,16 +292,18 @@ const SystemSettings: React.FC = () => {
     ];
 
     return (
+        <Form form={form} layout="vertical">
         <div>
             <Title level={3}>系统设置</Title>
-            <Tabs 
-                defaultActiveKey="1" 
-                items={items} 
+            <Tabs
+                defaultActiveKey="1"
+                items={items}
                 onChange={(key) => {
                     if (key === '3') fetchLogs();
                 }}
             />
         </div>
+        </Form>
     );
 };
 

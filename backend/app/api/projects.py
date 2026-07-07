@@ -1,4 +1,5 @@
 from typing import List, Dict, Any, Optional
+import json
 import re
 import os
 import shutil
@@ -29,6 +30,7 @@ from app.services.project_service import (
     generate_wbs_from_content
 )
 from app.services.document_parser import extract_text_from_file
+from app.services.generated_file_service import GeneratedFileService
 
 router = APIRouter()
 
@@ -155,6 +157,17 @@ def check_unsubmitted_logs(session: Session = Depends(get_session), current_user
 @router.post("/", response_model=ProjectRead)
 def create_project(project: ProjectCreate, current_user: User = Depends(deps.get_current_admin_user), session: Session = Depends(get_session)):
     try:
+        mgr_name = (project.manager_name or "").strip()
+        if mgr_name and not project.manager_id:
+            matched_user = session.exec(select(User).where(User.full_name == mgr_name)).first()
+            if not matched_user:
+                from app.models.personnel import Personnel
+                matched_pers = session.exec(select(Personnel).where(Personnel.name == mgr_name)).first()
+                if matched_pers and matched_pers.system_user_id:
+                    matched_user = session.get(User, matched_pers.system_user_id)
+            if matched_user:
+                project.manager_id = matched_user.id
+
         db_project = Project.from_orm(project)
         session.add(db_project)
         session.commit()
@@ -180,7 +193,7 @@ def read_projects(
             projects = session.exec(query.offset(offset).limit(limit)).all()
             return [_build_guest_project_read(project) for project in projects]
 
-        if current_user.role != UserRole.ADMIN:
+        if current_user.role not in (UserRole.ADMIN, UserRole.PROJECT_MANAGER):
             managed_projects = session.exec(select(Project).where(Project.manager_id == current_user.id)).all()
             managed_ids = {p.id for p in managed_projects if p.id is not None}
 
@@ -406,6 +419,7 @@ def analyze_schedule_impact(
         current_user=current_user,
         session=session,
         usage_description="进度模拟分析建议",
+        lobster_agent="project_planner",
     )
     
     return {"analysis": analysis}
@@ -621,6 +635,7 @@ def generate_team_analysis(project: Project, session: Session):
         current_user=None,
         session=session,
         usage_description="团队日志分析",
+        lobster_agent="log_manager",
     )
     
     project.team_analysis_cache = analysis
@@ -648,14 +663,25 @@ def generate_wbs(
     end_date = datetime.combine(project.end_date, datetime.min.time()) if project.end_date else None
     
     templates = generate_wbs_llm(
-        project_name=project.name, 
-        industry_type=project.industry_type, 
+        project_name=project.name,
+        industry_type=project.industry_type,
         start_date=start_date,
         end_date=end_date,
         overview=project.overview or "",
         project_type=project.project_type or ""
     )
-    
+
+    # 自动保存 WBS 分解表
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"{project.name} WBS工作分解表",
+            content_text=json.dumps(templates, ensure_ascii=False, indent=2),
+            source_module="wbs",
+        )
+    except Exception:
+        pass
+
     created_tasks = []
     id_map = {} # Map temp_id (int) to real DB id (int)
     pending_predecessors = [] # List of (db_task, temp_predecessors_list)

@@ -1,9 +1,5 @@
-/* Reset specific Ant Design styles if needed, otherwise keep empty to avoid conflicts */
-.site-layout .site-layout-background {
-  background: #fff;
-}
+/* App layout — minimal overrides; tokens in tokens.css, theme in ConfigProvider */
 
-/* Ensure full height for layout */
-.ant-layout {
-  min-height: 100vh;
+.site-layout .site-layout-background {
+  background: var(--surface-base);
 }

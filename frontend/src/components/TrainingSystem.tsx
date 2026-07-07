@@ -42,6 +42,7 @@ import {
 import dayjs, { type Dayjs } from 'dayjs';
 import client from '../api/client';
 import { useUser, UserRole } from '../context/UserContext';
+import { pageContainer, pageToolbar, surfaceCard, ACCENT } from '../styles/utilities';
 
 const { Title, Paragraph, Text } = Typography;
 const { TextArea } = Input;
@@ -457,11 +458,8 @@ const TrainingSystem: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchUsers().catch(() => message.error('加载用户列表失败'));
-  }, []);
-
-  useEffect(() => {
     if (isAdmin) {
+      fetchUsers().catch(() => message.error('加载用户列表失败'));
       fetchAdminData().catch(() => message.error('加载培训管理数据失败'));
     } else {
       fetchDashboard().catch(() => message.error('加载学习中心数据失败'));
@@ -1386,7 +1384,10 @@ const TrainingSystem: React.FC = () => {
               columns={[
                 { title: '标题', dataIndex: 'title' },
                 { title: '类型', dataIndex: 'record_type', render: (value: RecordType) => recordTypeLabelMap[value] || value },
-                { title: '状态', dataIndex: 'status', render: (value: string) => <Tag color={value === 'approved' ? 'green' : value === 'rejected' ? 'red' : 'gold'}>{value}</Tag> },
+                { title: '状态', dataIndex: 'status', render: (value: string) => {
+                  const statusLabel: Record<string, string> = { pending: '待审核', approved: '已通过', rejected: '已驳回' };
+                  return <Tag color={value === 'approved' ? 'green' : value === 'rejected' ? 'red' : 'gold'}>{statusLabel[value] || value}</Tag>;
+                } },
                 { title: '审核人', dataIndex: 'reviewer_name', render: (value?: string | null) => value || '-' },
                 { title: '审核意见', dataIndex: 'review_comment', render: (value?: string | null) => value || '-' },
                 {
@@ -1424,10 +1425,10 @@ const TrainingSystem: React.FC = () => {
   ];
 
   return (
-    <div style={{ padding: isMobile ? 12 : 24, background: '#f5f7fb', minHeight: '100%' }}>
-      <div style={{ marginBottom: 24, display: 'flex', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', gap: 12, flexDirection: isMobile ? 'column' : 'row' }}>
+    <div style={pageContainer(isMobile)}>
+      <div style={pageToolbar(isMobile)}>
         <div>
-          <Title level={isMobile ? 3 : 2} style={{ marginBottom: 6 }}>
+          <Title level={isMobile ? 4 : 3} style={{ marginBottom: 6, fontWeight: 700 }}>
             {isAdmin ? '培训管理中心' : '个人学习中心'}
           </Title>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>

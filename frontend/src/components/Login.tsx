@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Form, Input, Button, Card, Typography, message, Space, Grid } from 'antd';
-import { UserOutlined, LockOutlined, LoginOutlined, MobileOutlined } from '@ant-design/icons';
+import { UserOutlined, LockOutlined, MobileOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import client from '../api/client';
 import { useUser } from '../context/UserContext';
 import { useNavigate } from 'react-router-dom';
@@ -20,9 +20,9 @@ const Login: React.FC = () => {
     logout();
     localStorage.removeItem('token');
     localStorage.removeItem('user');
-  }, []);
+  }, [logout]);
 
-  const onFinish = async (values: any) => {
+  const onFinish = async (values: Record<string, string>) => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -33,21 +33,21 @@ const Login: React.FC = () => {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       });
 
-      const { access_token, user_id, role, full_name } = res.data;
+      const { access_token, user_id, role, full_name, notes } = res.data;
 
       login(access_token, {
-        id: user_id,
-        username: values.username,
-        role: role,
-        full_name: full_name,
+        id: user_id, username: values.username, role: role,
+        full_name: full_name, notes: notes || '',
       });
 
       message.success('登录成功');
       navigate('/dashboard');
-    } catch (err: any) {
-      console.error(err);
-      const detail = err.response?.data?.detail;
-      const msg = typeof detail === 'string' ? detail : JSON.stringify(detail);
+    } catch (err: unknown) {
+      const detail =
+        err instanceof Error
+          ? (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
+          : undefined;
+      const msg = typeof detail === 'string' ? detail : '';
       message.error(`登录失败: ${msg || '请检查用户名或密码'}`);
     } finally {
       setLoading(false);
@@ -56,14 +56,15 @@ const Login: React.FC = () => {
 
   return (
     <div
+      className="animated-gradient-bg"
       style={{
         position: 'relative',
         minHeight: '100vh',
         width: '100vw',
         overflow: 'hidden',
-        background: '#0b1831',
       }}
     >
+      {/* Background image overlay */}
       <div
         style={{
           position: 'absolute',
@@ -74,12 +75,28 @@ const Login: React.FC = () => {
           backgroundImage: `url(${loginBg})`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
-          filter: isMobile ? 'blur(2px)' : 'blur(4px)',
+          opacity: 0.25,
           transform: 'scale(1.05)',
           zIndex: 0,
         }}
       />
 
+      {/* Decorative glow */}
+      <div
+        style={{
+          position: 'absolute',
+          top: '-30%',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: isMobile ? 300 : 600,
+          height: isMobile ? 300 : 500,
+          background: 'radial-gradient(circle, rgba(59,130,246,0.25) 0%, transparent 70%)',
+          zIndex: 0,
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* Content */}
       <div
         style={{
           position: 'relative',
@@ -90,64 +107,111 @@ const Login: React.FC = () => {
           justifyContent: 'center',
           alignItems: 'center',
           padding: isMobile ? '20px 16px 88px' : '32px 24px 96px',
-          background: 'linear-gradient(180deg, rgba(4,16,40,0.45) 0%, rgba(4,16,40,0.28) 100%)',
         }}
       >
         <Card
+          className="entrance-slide-up"
           style={{
             width: '100%',
-            maxWidth: isMobile ? 420 : 430,
-            boxShadow: '0 18px 48px rgba(0,0,0,0.22)',
+            maxWidth: 410,
+            boxShadow: '0 24px 64px rgba(0,0,0,0.25), 0 0 0 1px rgba(255,255,255,0.1)',
             borderRadius: 20,
-            border: '1px solid rgba(255,255,255,0.18)',
-            backdropFilter: 'blur(10px)',
-            background: 'rgba(255,255,255,0.94)',
+            backdropFilter: 'blur(24px) saturate(180%)',
+            WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+            background: 'rgba(255,255,255,0.93)',
+            border: '1px solid rgba(255,255,255,0.2)',
           }}
-          styles={{ body: { padding: isMobile ? 20 : 32 } }}
+          styles={{ body: { padding: isMobile ? 24 : 36 } }}
         >
-          <div style={{ textAlign: 'center', marginBottom: isMobile ? 20 : 28 }}>
+          {/* Brand */}
+          <div style={{ textAlign: 'center', marginBottom: isMobile ? 22 : 30 }}>
             <div
               style={{
-                width: isMobile ? 64 : 76,
-                height: isMobile ? 64 : 76,
-                margin: '0 auto 16px',
-                borderRadius: '50%',
+                width: isMobile ? 68 : 80,
+                height: isMobile ? 68 : 80,
+                margin: '0 auto 18px',
+                borderRadius: 20,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                background: 'linear-gradient(135deg, #1677ff 0%, #36cfc9 100%)',
+                background: 'linear-gradient(135deg, #3b82f6 0%, #6366f1 100%)',
                 color: '#fff',
-                fontSize: isMobile ? 30 : 34,
-                boxShadow: '0 10px 24px rgba(22,119,255,0.3)',
+                fontSize: isMobile ? 30 : 36,
+                boxShadow: '0 12px 28px rgba(59,130,246,0.35), 0 0 0 8px rgba(59,130,246,0.06)',
               }}
             >
-              <LoginOutlined />
+              <ThunderboltOutlined />
             </div>
-            <Title level={isMobile ? 4 : 3} style={{ marginBottom: 8 }}>
+
+            <Title
+              level={isMobile ? 4 : 3}
+              style={{
+                marginBottom: 6,
+                fontWeight: 700,
+                background: 'linear-gradient(135deg, #1e293b 0%, #3b82f6 100%)',
+                WebkitBackgroundClip: 'text',
+                WebkitTextFillColor: 'transparent',
+                backgroundClip: 'text',
+              }}
+            >
               项目全过程咨询服务平台
             </Title>
-            <Paragraph type="secondary" style={{ marginBottom: 8 }}>
+            <Paragraph type="secondary" style={{ marginBottom: 6, fontSize: 14 }}>
               支持 PC 与手机浏览器访问的统一登录入口
             </Paragraph>
             {isMobile && (
-              <Space size={6} style={{ color: '#1677ff' }}>
+              <Space size={6} style={{ color: '#3b82f6' }}>
                 <MobileOutlined />
-                <Text style={{ color: '#1677ff' }}>当前为移动端优化界面</Text>
+                <Text style={{ color: '#3b82f6', fontSize: 13 }}>当前为移动端优化界面</Text>
               </Space>
             )}
           </div>
 
           <Form name="login" onFinish={onFinish} size="large" layout="vertical">
-            <Form.Item label="用户名" name="username" rules={[{ required: true, message: '请输入用户名!' }]}> 
-              <Input prefix={<UserOutlined />} placeholder="请输入用户名" autoComplete="username" />
+            <Form.Item
+              label="用户名"
+              name="username"
+              rules={[{ required: true, message: '请输入用户名!' }]}
+              style={{ marginBottom: 20 }}
+            >
+              <Input
+                prefix={<UserOutlined style={{ color: '#94a3b8' }} />}
+                placeholder="请输入用户名"
+                autoComplete="username"
+                style={{ height: 44, borderRadius: 10 }}
+              />
             </Form.Item>
 
-            <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码!' }]}> 
-              <Input.Password prefix={<LockOutlined />} placeholder="请输入密码" autoComplete="current-password" />
+            <Form.Item
+              label="密码"
+              name="password"
+              rules={[{ required: true, message: '请输入密码!' }]}
+              style={{ marginBottom: 24 }}
+            >
+              <Input.Password
+                prefix={<LockOutlined style={{ color: '#94a3b8' }} />}
+                placeholder="请输入密码"
+                autoComplete="current-password"
+                style={{ height: 44, borderRadius: 10 }}
+              />
             </Form.Item>
 
-            <Form.Item style={{ marginBottom: 12 }}>
-              <Button type="primary" htmlType="submit" block loading={loading} style={{ height: isMobile ? 46 : 44, borderRadius: 10 }}>
+            <Form.Item style={{ marginBottom: 14 }}>
+              <Button
+                type="primary"
+                htmlType="submit"
+                block
+                loading={loading}
+                style={{
+                  height: 46,
+                  borderRadius: 12,
+                  fontWeight: 600,
+                  fontSize: 15,
+                  background: 'linear-gradient(135deg, #3b82f6 0%, #6366f1 100%)',
+                  border: 'none',
+                  boxShadow: '0 4px 14px rgba(59,130,246,0.4)',
+                }}
+              >
                 登录系统
               </Button>
             </Form.Item>
@@ -158,26 +222,45 @@ const Login: React.FC = () => {
               </Text>
             </div>
           </Form>
+
+          <div
+            style={{
+              marginTop: 20,
+              paddingTop: 16,
+              borderTop: '1px solid #f1f5f9',
+              textAlign: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 11, color: '#94a3b8' }}>Powered by GuankuLLM Platform</Text>
+          </div>
         </Card>
 
+        {/* Footer */}
         <div
           style={{
             position: 'absolute',
-            bottom: isMobile ? 12 : 24,
+            bottom: isMobile ? 12 : 20,
             left: 16,
             right: 16,
             textAlign: 'center',
-            color: 'rgba(255, 255, 255, 0.92)',
-            fontSize: '12px',
-            textShadow: '0 1px 2px rgba(0,0,0,0.3)',
+            color: 'rgba(255, 255, 255, 0.85)',
+            fontSize: 11,
             lineHeight: 1.8,
           }}
         >
-          <div>©2026 GuankuLLM Engineering Consulting System</div>
-          <Space direction={isMobile ? 'vertical' : 'horizontal'} size={isMobile ? 2 : 8} split={isMobile ? undefined : <span>|</span>}>
+          <div>©2026 管理工作台</div>
+          <Space
+            orientation={isMobile ? 'vertical' : 'horizontal'}
+            size={isMobile ? 2 : 8}
+            split={isMobile ? undefined : <span>|</span>}
+          >
             <span>ICP备案号：京ICP备2026000667号-1</span>
             <span>
-              <img src="https://img.alicdn.com/tfs/TB1..50QpXXXXX7XpXXXXXXXXXX-40-40.png" alt="" style={{ height: 16, marginRight: 4, verticalAlign: 'middle' }} />
+              <img
+                src="https://img.alicdn.com/tfs/TB1..50QpXXXXX7XpXXXXXXXXXX-40-40.png"
+                alt=""
+                style={{ height: 14, marginRight: 3, verticalAlign: 'middle' }}
+              />
               公安备案号：京公网安备11011202101507号
             </span>
           </Space>

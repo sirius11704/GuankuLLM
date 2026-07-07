@@ -7,74 +7,57 @@ from app.models.knowledge import KnowledgeItem
 from app.models.project import Project, Task, WorkLog
 from sqlmodel import Session, select
 
-def analyze_uploaded_document(filename: str, content: str, existing_projects: List[str] = []) -> Dict[str, Any]:
-    """
-    Analyzes uploaded document content to extract metadata and categorize.
-    Matches against existing_projects for auto-linking.
-    """
-    system_prompt = "你是一名文档分析专家，负责整理工程咨询公司的项目文档和知识库。"
-    
-    # Truncate content if too long to avoid token limits (naive truncation)
-    # In production, use token counting
-    truncated_content = content[:10000] 
-    
-    prompt = f"""
-    文件名：{filename}
-    文件内容（前10000字符）：
-    {truncated_content}
-    
-    现有系统中的项目列表：{json.dumps(existing_projects, ensure_ascii=False)}
-    
-    请分析该文档，提取关键信息并分类。
-    
-    【重要任务：项目关联】
-    请判断该文档是否属于上述"现有系统中的项目列表"中的某一个。
-    - 如果文档内容或标题暗示它属于某个现有项目（支持模糊匹配，例如"工人体育场"应匹配"工体改造复建"，"某某园区"匹配"某某科技园区"），请在 "project_name" 字段返回该**现有项目的标准名称**（必须完全一致）。
-    - 如果不属于任何现有项目，"project_name" 返回 null。
-    
-    請输出JSON格式：
-    1. "category": (str) 从以下类别中选择最合适的一个：
-       - "项目文件" (Project Data - 如会议记录、验收单、合同、图纸等，属于具体某个项目的过程文件)
-       - "政策文件" (Policy - 国家或地方的法律法规、规范标准)
-       - "专家经验" (Experience - 类似项目的复盘报告、最佳实践)
-       - "管理制度" (Template/Rule - 工作模板、企业内部管理制度、文档格式)
-       - "通用文件" (General - 其他通用参考资料)
-    2. "title": (str) 建议的文档标题（通常是文件名去掉扩展名，或者是文档内部的正式标题）。
-    3. "summary": (str) 文档内容的简要摘要（200字以内）。
-    4. "tags": (List[str]) 3-5个关键标签。
-    5. "project_name": (str or null) 见上述【重要任务：项目关联】说明。
-    6. "meta_info": (Dict) 提取的关键结构化信息，例如：
-       - 会议记录：日期、参会人、决议
-       - 政策：发布机构、生效日期
-       - 泛指关键键值对
-       
-    JSON示例：
-    {{
-        "category": "项目文件",
-        "title": "XX项目第一次监理例会纪要",
-        "summary": "记录了开工前的准备情况检查...",
-        "tags": ["监理", "会议纪要", "开工"],
-        "project_name": "XX市政道路工程",
-        "meta_info": {{ "meeting_date": "2023-10-01", "attendees": "..." }}
-    }}
-    """
-    
+# 标准化宽泛标签（24个），Hermes 必须从中选择，不允许自创
+STANDARD_TAGS = [
+    "工程管理", "质量控制", "安全管理", "进度管理", "成本管理", "合同管理",
+    "设计规范", "施工工艺", "材料设备", "检测验收",
+    "法规标准", "行业政策", "环境保护", "职业健康",
+    "BIM技术", "智慧工地", "绿色建筑", "装配式建筑",
+    "监理实务", "咨询服务", "项目管理", "风险管控",
+    "投资估算", "招标采购", "竣工验收", "运维管理",
+]
+# 权限优先级: 政策 > 制度 > 经验 > 通用
+CATEGORY_PRIORITY = {"政策文件": 4, "管理制度": 3, "专家经验": 2, "通用文件": 1}
+
+TAGS_STR = "\n".join(f"- {t}" for t in STANDARD_TAGS)
+
+
+def analyze_and_split_document(filename: str, content: str, existing_projects: List[str] = []) -> List[Dict[str, Any]]:
+    """V2: Hermes 将文件按主题拆分为多条知识。标签从 STANDARD_TAGS 选择。"""
+    truncated = content[:15000]
+    prompt = f"""文件名：{filename}
+文件内容（前15000字符）：{truncated}
+现有项目列表：{json.dumps(existing_projects, ensure_ascii=False)}
+
+## 将文件拆分为独立知识点
+- 识别文件中涉及的不同主题，一个文件如有多个独立主题则拆成多条知识
+- 每条知识从标准标签库中选择 1-3 个最贴切标签（不允创自创标签）
+- 分配分类（仅用于权限控制：政策文件 > 管理制度 > 专家经验 > 通用文件）
+
+标准标签库：{TAGS_STR}
+
+输出 JSON 数组：
+[{{"title":"知识标题","summary":"100字摘要","tags":["标签"],"category":"管理制度","project_name":"项目名或null"}}]
+直接输出 JSON 数组。"""
+
     try:
-        res = call_llm_json(prompt, system_prompt, lobster_agent="knowledge_consultant")
-        if not res:
-             print("LLM returned None, using fallback.")
-             raise Exception("LLM returned None")
-        return res
+        res = call_llm_json(prompt, "你是工程咨询知识管理专家。", lobster_agent="knowledge_consultant")
+        if isinstance(res, list) and len(res) > 0:
+            for item in res:
+                valid = [t for t in item.get("tags", []) if t in STANDARD_TAGS]
+                if not valid: valid = ["咨询服务"]
+                item["tags"] = valid[:5]
+            return res
+        return [{"title": filename, "summary": "未识别到可拆分主题", "tags": ["咨询服务"], "category": "通用文件", "project_name": None}]
     except Exception as e:
-        print(f"Error in analyze_uploaded_document: {e}")
-        return {
-            "category": "通用文件",
-            "title": filename,
-            "summary": "自动分析失败",
-            "tags": [],
-            "project_name": None,
-            "meta_info": {}
-        }
+        print(f"Document split failed: {e}")
+        return [{"title": filename, "summary": "分析失败", "tags": ["咨询服务"], "category": "通用文件", "project_name": None}]
+
+
+# 兼容旧函数
+def analyze_uploaded_document(fn: str, ct: str, ep: List[str] = []) -> Dict:
+    r = analyze_and_split_document(fn, ct, ep)
+    return r[0]
 
 def analyze_requirements(
     scenario_description: str,
@@ -263,51 +246,54 @@ def search_knowledge_with_priority(query: str, project_id: Optional[int], sessio
     candidates = []
     
     for item in all_items:
+        # 扩展搜索范围：包含正文内容（前2000字符），大幅提升召回率
+        title_text = (item.title or "")
+        summary_text = (item.content_summary or "")
+        tags_text = (item.tags or "")
+        task_text = (item.task_node or "")
+        content_text = (item.parsed_content or "")[:2000]
+
+        # 加权相关性评分（内容匹配主导，category 弱偏向）
         score = 0
-        # Basic Relevance Scoring
-        match_count = 0
-        text_to_check = (item.title or "") + (item.content_summary or "") + (item.tags or "") + (item.task_node or "")
-        
         for k in keywords:
-            if k in text_to_check:
-                match_count += 1
-        
-        if match_count == 0:
+            if k in title_text:
+                score += 30       # 标题匹配：最高权重
+            if k in tags_text:
+                score += 25       # 标签匹配：高权重
+            if k in summary_text:
+                score += 10       # 摘要匹配
+            if k in content_text:
+                score += 5        # 正文匹配：低权重（噪声多但覆盖面大）
+            if k in task_text:
+                score += 8        # 任务节点匹配
+
+        if score == 0:
             continue
-            
-        score = match_count * 10
-        if item.title and any(k in item.title for k in keywords):
-            score += 20
-            
-        # Priority Boosting based on Category & Scenario
+
+        # 全查询子串匹配标题：额外加分
+        if len(query) >= 3 and query in title_text:
+            score += 50
+
+        # 类别软偏向（大幅降低权重，让内容相关性主导排序）
         cat = item.category
-        
+
         if project_id:
-            # Scenario 2: Specified Project
-            # Priority: Project > Policy > Management > Experience > General
-            
-            # Boost Project Files (Target Project)
             if item.project_id == project_id:
-                 # High boost for current project files
-                 score += 500
+                score += 100      # 当前项目文件：最高偏向
             elif cat == "项目文件":
-                 # Other project files - low priority
-                 score += 10
-            
-            if cat == "政策文件": score += 400
-            elif cat == "管理制度": score += 300
-            elif cat == "专家经验": score += 200
-            elif cat == "通用文件": score += 100
-            
+                score += 5        # 其他项目文件：弱偏向引用
+
+            if cat == "政策文件": score += 70
+            elif cat == "管理制度": score += 60
+            elif cat == "专家经验": score += 50
+            elif cat == "通用文件": score += 30
         else:
-            # Scenario 1: General Analysis
-            # Priority: Policy > Management > Experience > General > Project
-            if cat == "政策文件": score += 500
-            elif cat == "管理制度": score += 400
-            elif cat == "专家经验": score += 300
-            elif cat == "通用文件": score += 200
-            elif cat == "项目文件": score += 100
-            
+            if cat == "政策文件": score += 70
+            elif cat == "管理制度": score += 60
+            elif cat == "专家经验": score += 50
+            elif cat == "通用文件": score += 30
+            elif cat == "项目文件": score += 20
+
         candidates.append({
             "score": score,
             "item": item
@@ -320,19 +306,39 @@ def search_knowledge_with_priority(query: str, project_id: Optional[int], sessio
     return [c["item"] for c in candidates[:limit]]
 
 def format_knowledge_context(items: List[KnowledgeItem]) -> str:
-    """Helper to format knowledge items into a context string for LLM."""
+    """格式化知识库条目为 LLM 上下文字符串。
+
+    每个条目返回标题、分类、摘要和更多正文内容（最多2000字符，原500）。
+    聊天时用 limit=5 控制总量，文档生成时可传更多条目并获取完整内容。
+    """
     if not items:
         return "暂无相关参考资料。"
-        
+
+    CATEGORY_LABELS = {
+        "政策文件": "📜 政策文件",
+        "管理制度": "📋 管理制度",
+        "专家经验": "🎓 专家经验",
+        "通用文件": "📄 通用参考",
+        "项目文件": "📁 项目文件",
+        "Policy": "📜 政策",
+        "Experience": "🎓 经验",
+        "Template": "📋 模板",
+    }
+
     context = ""
     for i, item in enumerate(items, 1):
-        context += f"【参考资料{i}】\n"
+        cat_label = CATEGORY_LABELS.get(item.category, item.category or "其他")
+        context += f"【参考资料{i}】{cat_label}\n"
         context += f"标题：{item.title}\n"
-        context += f"分类：{item.category}\n"
-        context += f"摘要：{item.content_summary}\n"
+        if item.content_summary:
+            context += f"摘要：{item.content_summary}\n"
+        if item.tags:
+            context += f"标签：{item.tags}\n"
         if item.parsed_content:
-             # Limit content length
-             context += f"内容节选：{item.parsed_content[:500]}...\n"
+            content_limit = min(len(item.parsed_content), 2000)
+            context += f"内容：{item.parsed_content[:content_limit]}\n"
+        elif item.content_summary:
+            context += f"内容概述：{item.content_summary}\n"
         context += "\n"
     return context
 

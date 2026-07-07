@@ -128,7 +128,7 @@ const FileManagement: React.FC = () => {
       </Modal>
       {selectedFile && (
         <DownloadFormatModal visible={downloadModalVisible} fileId={selectedFile.id} fileTitle={selectedFile.title}
-          onCancel={() => setDownloadModalVisible(false)} onDownloaded={() => { setDownloadModalVisible(false); loadFiles(); }} />
+          onCancel={() => setDownloadModalVisible(false)} onGenerated={() => { setDownloadModalVisible(false); loadFiles(); }} />
       )}
     </div>
   );

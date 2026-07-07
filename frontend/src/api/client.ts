@@ -3,6 +3,7 @@ import { message } from 'antd';
 
 const client = axios.create({
   baseURL: '/api/v1',
+  timeout: 120000,  // 2 分钟超时，避免用户无限等待
 });
 
 // Add a request interceptor to include the token in every request

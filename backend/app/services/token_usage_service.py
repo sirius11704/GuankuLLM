@@ -25,6 +25,8 @@ USER_TOKEN_BALANCE_PREFIX = "user_token_balance_"
 TOKEN_INPUT_PRICE_KEY = "token_input_price_per_million"
 TOKEN_OUTPUT_PRICE_KEY = "token_output_price_per_million"
 TOKEN_MIN_RECHARGE_KEY = "token_min_recharge_amount"
+HERMES_TOKEN_COEFFICIENT_KEY = "hermes_token_estimation_coefficient"
+HERMES_TOKEN_DEFAULT_COEFFICIENT = 1.2
 
 
 def is_admin(user: User) -> bool:
@@ -73,6 +75,10 @@ def get_output_price_per_million(session: Session) -> float:
 
 def get_min_recharge_amount(session: Session) -> float:
     return _get_float_config(session, TOKEN_MIN_RECHARGE_KEY, MIN_RECHARGE_AMOUNT, "AI Token 最低充值金额（元）")
+
+
+def get_hermes_token_coefficient(session: Session) -> float:
+    return _get_float_config(session, HERMES_TOKEN_COEFFICIENT_KEY, HERMES_TOKEN_DEFAULT_COEFFICIENT, "Hermes Token 估算系数")
 
 
 def set_token_prices(session: Session, input_price: float, output_price: float) -> dict:
@@ -172,6 +178,84 @@ def extract_usage_tokens(response: Any) -> Tuple[int, int]:
     return 0, 0
 
 
+def estimate_tokens(text: str) -> int:
+    """Estimate token count from text.
+
+    Uses a character-based heuristic suitable for mixed Chinese/English text.
+    - CJK characters: ~0.65 tokens per character
+    - Other visible characters: ~0.25 tokens per character
+    Whitespace is excluded.  This is intentionally a slight underestimate.
+    """
+    if not text:
+        return 0
+
+    cjk_chars = 0
+    other_chars = 0
+    for ch in text:
+        if "一" <= ch <= "鿿" or "㐀" <= ch <= "䶿":
+            cjk_chars += 1
+        elif not ch.isspace():
+            other_chars += 1
+
+    estimated = int(cjk_chars * 0.65 + other_chars * 0.25)
+    return max(estimated, 1)
+
+
+def record_estimated_token_usage(
+    session: Optional[Session],
+    user: Optional[User],
+    prompt_text: str,
+    response_text: str,
+    description: str = "AI 调用 (Hermes)",
+) -> None:
+    """Record token usage estimated from prompt and response text lengths.
+
+    Use this when actual token counts are not available (e.g., Hermes subprocess).
+    """
+    try:
+        base_input = estimate_tokens(prompt_text)
+        base_output = estimate_tokens(response_text)
+        if session is not None:
+            coeff = get_hermes_token_coefficient(session)
+        else:
+            with Session(engine) as cfg_s:
+                coeff = get_hermes_token_coefficient(cfg_s)
+        input_tokens = int(base_input * coeff)
+        output_tokens = int(base_output * coeff)
+
+        if input_tokens <= 0 and output_tokens <= 0:
+            return
+
+        if session is not None:
+            resolved_user = _resolve_usage_user(session, user)
+            if resolved_user is None:
+                return
+            record_token_usage(
+                session=session,
+                user=resolved_user,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                description=description,
+            )
+            return
+
+        with Session(engine) as temp_session:
+            resolved_user = _resolve_usage_user(temp_session, user)
+            if resolved_user is None:
+                return
+            record_token_usage(
+                session=temp_session,
+                user=resolved_user,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                description=description,
+            )
+    except HTTPException as exc:
+        print(f"Token usage record skipped (estimated): {exc.detail}")
+    except Exception as exc:
+        print(f"Token usage record failed (estimated): {exc}")
+
+
 def try_record_token_usage(
     session: Optional[Session],
     user: Optional[User],
@@ -233,38 +317,29 @@ def _resolve_usage_user(session: Session, user: Optional[User]) -> Optional[User
     return session.exec(select(User).where(User.role == UserRole.ADMIN).order_by(User.id.asc())).first()
 
 
-def record_token_usage(
-    session: Session,
-    user: User,
-    input_tokens: int,
-    output_tokens: int,
-    description: str = "AI 调用",
-) -> TokenTransaction:
+def record_token_usage(session, user, input_tokens, output_tokens, description="AI 调用"):
     total_tokens = max(input_tokens, 0) + max(output_tokens, 0)
-    if total_tokens <= 0:
-        raise HTTPException(status_code=400, detail="Token 使用量必须大于 0")
+    if total_tokens <= 0: return None
 
-    ensure_user_token_balance(user, session)
-
-    if not is_admin(user):
-        current_balance = get_stored_balance(user, session)
-        if current_balance < total_tokens:
-            raise HTTPException(status_code=400, detail="Token 余额不足，请先充值")
-        updated_balance = current_balance - total_tokens
-        set_stored_balance(user, session, updated_balance)
-
+    # 1. 先记录交易（确保不丢失）
     transaction = TokenTransaction(
-        user_id=user.id,
-        transaction_type=TokenTransactionType.USAGE,
-        input_tokens=max(input_tokens, 0),
-        output_tokens=max(output_tokens, 0),
+        user_id=user.id, transaction_type=TokenTransactionType.USAGE,
+        input_tokens=max(input_tokens, 0), output_tokens=max(output_tokens, 0),
         total_tokens=total_tokens,
         amount=calculate_usage_cost(input_tokens, output_tokens, session),
         description=description,
     )
-    session.add(transaction)
-    session.commit()
-    session.refresh(transaction)
+    session.add(transaction); session.commit(); session.refresh(transaction)
+
+    # 2. 再扣余额（交易已保存，扣费失败不影响记录）
+    try:
+        ensure_user_token_balance(user, session)
+        if not is_admin(user):
+            current_balance = get_stored_balance(user, session)
+            if current_balance >= total_tokens:
+                updated_balance = current_balance - total_tokens
+                set_stored_balance(user, session, updated_balance)
+    except Exception: pass
     return transaction
 
 

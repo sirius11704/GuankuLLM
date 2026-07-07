@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "guankullm": {
+      "type": "http",
+      "url": "http://127.0.0.1:9100/mcp",
+      "headers": {
+        "Authorization": "Bearer guankullm-internal-mcp-token"
+      },
+      "description": "GuankuLLM 系统 — 知识库搜索、用户上下文、对话历史、Token 记录"
+    }
+  }
+}

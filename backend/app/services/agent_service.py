@@ -21,6 +21,7 @@ from app.models.contract import Contract
 from app.models.system import SystemConfig
 from difflib import SequenceMatcher
 from app.services.generated_file_service import GeneratedFileService
+from app.models.schedule import Schedule
 
 # --- Tool Definitions (Functions) ---
 
@@ -280,7 +281,7 @@ def create_letter_draft(project_name: str, description: str, target_audience: st
             user_id=current_user.id if current_user else 1,
             title=f"公函代拟稿-{project.name}",
             content_text=content,
-            source_module="agent",
+            source_module="editor",
         )
     except Exception:
         pass
@@ -342,7 +343,7 @@ def create_letter_opinion(project_name: str, description: str, session: Session,
             user_id=current_user.id if current_user else 1,
             title=f"管理意见-{project.name}",
             content_text=content,
-            source_module="agent",
+            source_module="editor",
         )
     except Exception:
         pass
@@ -390,7 +391,7 @@ def create_meeting_minutes_doc(project_name: str, meeting_time: str, meeting_top
             user_id=current_user.id if current_user else 1,
             title=f"会议纪要-{meeting_topic}",
             content_text=minutes_text,
-            source_module="agent",
+            source_module="editor",
         )
     except Exception:
         pass
@@ -441,7 +442,7 @@ def create_feasibility_report_doc(project_name: str, report_type: str, auto_fill
             user_id=current_user.id if current_user else 1,
             title=f"可行性研究报告-{project.name}",
             content_text=json.dumps(structure, ensure_ascii=False),
-            source_module="agent",
+            source_module="editor",
         )
     except Exception:
         pass
@@ -491,7 +492,7 @@ def create_management_plan_doc(project_name: str, auto_fill: bool, user_input: O
             user_id=current_user.id if current_user else 1,
             title=f"项目管理规划-{project.name}",
             content_text=json.dumps(structure, ensure_ascii=False),
-            source_module="agent",
+            source_module="editor",
         )
     except Exception:
         pass
@@ -540,7 +541,7 @@ def create_monthly_report_doc(project_name: str, month: str, auto_fill: bool, se
             user_id=current_user.id if current_user else 1,
             title=f"项目月报-{project.name}-{month}",
             content_text=json.dumps(structure, ensure_ascii=False),
-            source_module="agent",
+            source_module="editor",
         )
     except Exception:
         pass
@@ -590,7 +591,7 @@ def create_summary_report_doc(project_name: str, auto_fill: bool, user_input: Op
             user_id=current_user.id if current_user else 1,
             title=f"项目总结报告-{project.name}",
             content_text=json.dumps(structure, ensure_ascii=False),
-            source_module="agent",
+            source_module="editor",
         )
     except Exception:
         pass
@@ -904,6 +905,95 @@ def create_manual_knowledge_entry(task_node: str, title: str, content: str, proj
     session.refresh(item)
     where = "知识库（通用）" if not project_id else f"知识库（项目：{project_name}）"
     return f"已写入知识库。\n- 条目ID：{item.id}\n- 标题：{item.title}\n- 位置：{where}"
+
+# ─── 日程 & 日志工具 ───
+
+def create_schedule(name: str, schedule_date_str: str, project_name: Optional[str], description: Optional[str], schedule_type: str, session: Session, current_user: User) -> str:
+    """创建日程（不录入WBS，属于后评价纠错补充）"""
+    project_id = None
+    resolved_project_name = project_name
+    if project_name:
+        project = find_project_by_name(project_name, session)
+        if project:
+            project_id = project.id
+            resolved_project_name = project.name
+
+    sd = parse_date(schedule_date_str)
+    if not sd:
+        sd = date.today()
+
+    schedule = Schedule(
+        name=name,
+        description=description or "",
+        project_id=project_id,
+        project_name=resolved_project_name,
+        schedule_date=sd,
+        type=schedule_type or "normal",
+        creator_id=current_user.id,
+        creator_name=current_user.full_name or current_user.username,
+        source="hermes",
+    )
+    session.add(schedule)
+    session.commit()
+    session.refresh(schedule)
+    return f"日程已创建。\n- 日程ID：{schedule.id}\n- 名称：{schedule.name}\n- 日期：{sd}\n- 类型：{'项目日程' if schedule_type == 'project' else '普通日程'}\n- 项目：{resolved_project_name or '无'}"
+
+
+def list_my_schedules(date_str: Optional[str], session: Session, current_user: User) -> str:
+    """查询我的日程"""
+    stmt = select(Schedule)
+    if date_str:
+        sd = parse_date(date_str)
+        if sd:
+            stmt = stmt.where(Schedule.schedule_date == sd)
+    stmt = stmt.where(Schedule.creator_id == current_user.id).order_by(Schedule.schedule_date.desc()).limit(20)
+    schedules = session.exec(stmt).all()
+    if not schedules:
+        return "暂无日程安排。"
+    lines = []
+    for s in schedules:
+        lines.append(f"- [ID:{s.id}] {s.schedule_date} | {s.name} | {'项目日程' if s.type == 'project' else '普通日程'} | {s.project_name or '无项目'}")
+    return "您的日程列表：\n" + "\n".join(lines)
+
+
+def write_daily_log(project_name: str, content: str, session: Session, current_user: User) -> str:
+    """写工作日报（保存到项目管理日志系统）"""
+    project = find_project_by_name(project_name, session)
+    if not project:
+        return f"未找到名为 '{project_name}' 的项目，请确认项目名称。"
+    if not user_can_access_project(project, current_user, session):
+        return "权限不足：您无权访问该项目。"
+
+    today = date.today()
+    log_entry = WorkLog(
+        project_id=project.id,
+        user_id=current_user.id,
+        user_name=current_user.full_name or current_user.username,
+        log_date=today,
+        content=content,
+        hours=8.0,
+        status="Submitted",
+    )
+    session.add(log_entry)
+    session.commit()
+    session.refresh(log_entry)
+    return f"日报已提交。\n- 项目：{project.name}\n- 日志ID：{log_entry.id}\n- 日期：{today}\n- 状态：已提交"
+
+
+def check_daily_log_status(session: Session, current_user: User) -> str:
+    """检查今日日志状态"""
+    today = date.today()
+    log = session.exec(
+        select(WorkLog).where(
+            WorkLog.user_id == current_user.id,
+            WorkLog.log_date == today,
+            WorkLog.status.in_(["Submitted", "Saved"]),
+        )
+    ).first()
+    if log:
+        return f"今日日志已完成。\n- 日志ID：{log.id}\n- 项目：{log.project_id}\n- 状态：{log.status}"
+    return "今日尚未提交工作日志，请及时填写日报。"
+
 
 # --- Tool Mapping ---
 
@@ -1310,7 +1400,65 @@ TOOLS = [
                 "required": ["task_node", "title", "content"],
             },
         },
-    }
+    },
+    # ─── 日程 & 日志工具定义 ───
+    {
+        "type": "function",
+        "function": {
+            "name": "create_schedule",
+            "description": "创建日程（普通日程或项目日程），不录入WBS进度计划，属于后评价纠错补充。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "日程名称"},
+                    "schedule_date_str": {"type": "string", "description": "日程日期 YYYY-MM-DD"},
+                    "project_name": {"type": "string", "description": "关联项目名称（可选）"},
+                    "description": {"type": "string", "description": "日程描述（可选）"},
+                    "schedule_type": {"type": "string", "description": "normal 或 project"},
+                },
+                "required": ["name", "schedule_date_str", "schedule_type"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_my_schedules",
+            "description": "查询我的日程安排。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date_str": {"type": "string", "description": "日期 YYYY-MM-DD（可选）"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_daily_log",
+            "description": "写工作日报（保存到项目管理日志系统）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_name": {"type": "string", "description": "项目名称或关键词"},
+                    "content": {"type": "string", "description": "工作日报内容"},
+                },
+                "required": ["project_name", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "check_daily_log_status",
+            "description": "检查今日是否已经提交工作日报。",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
 ]
 
 def execute_tool(name: str, arguments: Dict[str, Any], session: Session, current_user: User) -> str:
@@ -1368,6 +1516,14 @@ def execute_tool(name: str, arguments: Dict[str, Any], session: Session, current
             return calculate_category_ii_fees_by_name(arguments["project_name"], float(arguments["total_investment"]), session, current_user)
         elif name == "create_manual_knowledge_entry":
             return create_manual_knowledge_entry(arguments["task_node"], arguments["title"], arguments["content"], arguments.get("project_name"), session, current_user)
+        elif name == "create_schedule":
+            return create_schedule(arguments["name"], arguments["schedule_date_str"], arguments.get("project_name"), arguments.get("description"), arguments["schedule_type"], session, current_user)
+        elif name == "list_my_schedules":
+            return list_my_schedules(arguments.get("date_str"), session, current_user)
+        elif name == "write_daily_log":
+            return write_daily_log(arguments["project_name"], arguments["content"], session, current_user)
+        elif name == "check_daily_log_status":
+            return check_daily_log_status(session, current_user)
         else:
             return f"未知工具: {name}"
     except Exception as e:
@@ -1610,6 +1766,88 @@ def extract_risk_respond_args_from_query(query: str) -> Optional[Dict[str, Any]]
         return None
     return {"risk_id": risk_id, "response": response}
 
+def extract_schedule_create_args_from_query(query: str) -> Optional[Dict[str, Any]]:
+    """识别新建日程意图"""
+    q = query.strip()
+    if not q:
+        return None
+    if not any(k in q for k in ["新建日程", "创建日程", "安排日程", "添加日程", "日程", "安排会议", "预约"]):
+        return None
+
+    name = q
+    schedule_type = "normal"
+    if "项目" in q:
+        schedule_type = "project"
+
+    # 提取日期
+    schedule_date_str = date.today().isoformat()
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", q)
+    if m:
+        schedule_date_str = m.group(1)
+
+    # 提取项目名
+    project_name = None
+    if schedule_type == "project":
+        m = re.search(r"项目[:：\s]*([一-龥a-zA-Z0-9]+)", q)
+        if m:
+            project_name = m.group(1)
+
+    description = q
+    m = re.search(r"(描述|内容|备注|说明)[:：\s]+(.+)$", q)
+    if m:
+        description = m.group(2).strip()
+
+    return {
+        "name": name[:100],
+        "schedule_date_str": schedule_date_str,
+        "project_name": project_name,
+        "description": description,
+        "schedule_type": schedule_type,
+    }
+
+def extract_daily_log_args_from_query(query: str) -> Optional[Dict[str, Any]]:
+    """识别写日报意图"""
+    q = query.strip()
+    if not q:
+        return None
+    if not any(k in q for k in ["写日报", "提交日志", "今日日志", "工作日报", "提交日报", "日报"]):
+        return None
+
+    project_name = None
+    content = q
+
+    m = re.search(r"(项目|在)([一-龥a-zA-Z0-9]+项目)", q)
+    if m:
+        project_name = m.group(2)
+    if not project_name:
+        m = re.search(r"([一-龥a-zA-Z]+项目)[\s，,。；;：:]", q)
+        if m:
+            project_name = m.group(1)
+
+    m = re.search(r"(内容|写)[:：\s]+(.+)$", q)
+    if m:
+        content = m.group(2).strip()
+    else:
+        content = q.replace("写日报", "").replace("提交日志", "").replace("工作日报", "").strip()
+
+    if not project_name:
+        return None
+
+    return {"project_name": project_name, "content": content or q}
+
+def extract_list_schedules_args_from_query(query: str) -> Optional[Dict[str, Any]]:
+    """识别查看日程意图"""
+    q = query.strip()
+    if not q:
+        return None
+    if not any(k in q for k in ["查看日程", "我的日程", "今日日程", "日程列表", "今天有什么"]):
+        return None
+    date_str = None
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", q)
+    if m:
+        date_str = m.group(1)
+    return {"date_str": date_str}
+
 def chat_with_assistant(query: str, history: List[Dict[str, str]], current_user: User, session: Session) -> Iterator[str]:
     """
     Core agent loop with tool calling support.
@@ -1684,7 +1922,32 @@ def chat_with_assistant(query: str, history: List[Dict[str, str]], current_user:
         yield "收到指令，正在提交风险响应...\n"
         yield respond_risk_by_id(direct_risk_resp["risk_id"], direct_risk_resp["response"], session, current_user)
         return
-    
+
+    direct_schedule = extract_schedule_create_args_from_query(query)
+    if direct_schedule:
+        yield f"收到指令，正在创建{'项目' if direct_schedule.get('schedule_type') == 'project' else '普通'}日程...\n"
+        yield create_schedule(
+            direct_schedule["name"],
+            direct_schedule["schedule_date_str"],
+            direct_schedule.get("project_name"),
+            direct_schedule.get("description"),
+            direct_schedule.get("schedule_type", "normal"),
+            session,
+            current_user,
+        )
+        return
+
+    direct_list_schedules = extract_list_schedules_args_from_query(query)
+    if direct_list_schedules:
+        yield list_my_schedules(direct_list_schedules.get("date_str"), session, current_user)
+        return
+
+    direct_daily_log = extract_daily_log_args_from_query(query)
+    if direct_daily_log:
+        yield "收到指令，正在提交工作日报...\n"
+        yield write_daily_log(direct_daily_log["project_name"], direct_daily_log["content"], session, current_user)
+        return
+
     system_prompt = f"""
     你是一个集成了工程咨询系统操作能力的AI助手。
     你的名字叫“管库AI助手”，功能类似于 OpenClaw，可以帮助用户操作系统。

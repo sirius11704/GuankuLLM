@@ -9,6 +9,7 @@ from fastapi import UploadFile
 from sqlmodel import Session
 
 from app.services.project_service import call_llm_json, call_llm_text
+from app.services.generated_file_service import GeneratedFileService
 from app.models.cost import CategoryIIFee, CategoryIIFeeResult, InvestmentEstimationResult, CostAnalysisReport
 from app.models.user import User
 
@@ -114,6 +115,7 @@ def calculate_category_ii_fees(
         current_user=current_user,
         session=session,
         usage_description="二类费用测算",
+        lobster_agent="cost_analyst",
     )
     fees = []
     if data and isinstance(data, list):
@@ -178,6 +180,7 @@ def estimate_project_investment(
         current_user=current_user,
         session=session,
         usage_description="项目投资估算",
+        lobster_agent="cost_analyst",
     )
     if not data:
         return InvestmentEstimationResult(
@@ -294,8 +297,20 @@ def generate_cost_analysis_report(
         current_user=current_user,
         session=session,
         usage_description="造价分析报告生成",
+        lobster_agent="cost_analyst",
     )
-    
+
+    # 自动保存造价分析报告
+    try:
+        GeneratedFileService.auto_save(
+            user_id=current_user.id if current_user else 1,
+            title=f"造价分析报告-{project_name}",
+            content_text=report_content,
+            source_module="cost",
+        )
+    except Exception:
+        pass
+
     return CostAnalysisReport(
         project_id=0,
         analysis_type=analysis_type,

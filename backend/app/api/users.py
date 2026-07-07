@@ -81,6 +81,7 @@ def recommend_personnel(
         current_user=current_user,
         session=session,
         usage_description="人员推荐",
+        lobster_agent="resource_advisor",
     ) or []
     
     # 4. Merge back with user details
