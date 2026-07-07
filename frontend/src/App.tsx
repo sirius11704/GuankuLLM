@@ -35,6 +35,7 @@ import {
   ScheduleOutlined,
   HomeOutlined,
   TeamOutlined,
+  BellOutlined,
 } from '@ant-design/icons';
 import client from './api/client';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -55,6 +56,7 @@ import PersonnelManagement from './components/PersonnelManagement';
 import TrainingSystem from './components/TrainingSystem';
 import MyFiles from './components/MyFiles';
 import FileManagement from './components/FileManagement';
+import FeishuPushSubscriptions from './components/FeishuPushSubscriptions';
 import { UserProvider, useUser, UserRole, ROLE_LABELS } from './context/UserContext';
 import AIAssistant from './components/AIAssistant';
 import './App.css';
@@ -96,6 +98,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       case '/workspace': return 'workspace';
       case '/': return '1';
       case '/database': return '3';
+      case '/feishu-push': return 'feishu-push';
       case '/risk': return '5';
       case '/evaluation': return '6';
       case '/training': return '9';
@@ -134,6 +137,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         { key: 'workspace', icon: <ScheduleOutlined />, label: <Link to="/workspace" onClick={() => setMobileMenuOpen(false)}>工作台</Link> },
         { key: '1', icon: <ProjectOutlined />, label: <Link to="/projects" onClick={() => setMobileMenuOpen(false)}>项目管理</Link> },
         { key: '3', icon: <DatabaseOutlined />, label: <Link to="/database" onClick={() => setMobileMenuOpen(false)}>知识库</Link> },
+        { key: 'feishu-push', icon: <BellOutlined />, label: <Link to="/feishu-push" onClick={() => setMobileMenuOpen(false)}>飞书推送</Link> },
         { key: '5', icon: <SafetyCertificateOutlined />, label: <Link to="/risk" onClick={() => setMobileMenuOpen(false)}>风险预警</Link> },
         ...(canUseFull ? [
           { key: 'personnel', icon: <TeamOutlined />, label: <Link to="/personnel" onClick={() => setMobileMenuOpen(false)}>人员管理</Link> },
@@ -173,6 +177,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         onClick: () => window.location.href = '/file-management',
       },
     ] : []),
+    { key: 'feishu-push', icon: <BellOutlined />, label: '飞书推送', onClick: () => window.location.href = '/feishu-push' },
     { key: 'wecom', icon: <LinkOutlined />, label: '企业微信绑定', onClick: () => setIsWecomModalOpen(true) },
     { key: 'password', icon: <LockOutlined />, label: '修改密码', onClick: () => setIsPasswordModalOpen(true) },
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: logout },
@@ -474,6 +479,7 @@ const App: React.FC = () => {
             <Route path="/training" element={<TrainingSystem />} />
             <Route path="/my-files" element={<MyFiles />} />
             <Route path="/file-management" element={<FileManagement />} />
+            <Route path="/feishu-push" element={<FeishuPushSubscriptions />} />
             <Route path="/token-usage" element={<TokenUsagePage />} />
             <Route path="/hermes-control" element={<HermesControl />} />
             <Route path="/hermes-monitor" element={<HermesMonitor />} />
