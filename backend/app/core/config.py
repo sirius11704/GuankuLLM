@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     DASHSCOPE_API_KEY: str = ""
     CORS_ALLOW_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
+    # Hermes Agent
+    HERMES_BIN: str = "/usr/local/bin/hermes"
+    HERMES_ENABLED: bool = True
+    HERMES_TIMEOUT: int = 180
+
+    # MCP 内部认证
+    MCP_AUTH_TOKEN: str = "guankullm-internal-mcp-token"
+
     if USE_PYDANTIC_V2:
         model_config = SettingsConfigDict(case_sensitive=True)
     else:

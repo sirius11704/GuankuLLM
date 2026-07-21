@@ -94,16 +94,53 @@ def get_file_detail(
     file_id: int,
     current_user: User = Depends(deps.get_current_user),
 ):
-    """获取单个文件详情（含完整文本内容）。"""
+    """获取单个文件详情（含完整文本内容）。如 content_text 为空则自动从文件提取。"""
     gf = GeneratedFileService.get_file(file_id, user_id=current_user.id)
     if not gf:
         raise HTTPException(status_code=404, detail="文件不存在")
+
+    content_text = gf.content_text or ""
+
+    # 如果 content_text 为空但文件存在，自动提取文本用于预览
+    if not content_text and gf.generated_path and os.path.isfile(gf.generated_path):
+        try:
+            ext = (gf.generated_format or "").lower()
+            fp = gf.generated_path
+            if ext == "pptx" or fp.endswith(".pptx"):
+                from app.services.document_parser import extract_text_from_pptx
+                content_text = extract_text_from_pptx(fp)
+            elif ext == "docx" or fp.endswith(".docx"):
+                from app.services.document_parser import extract_text_from_docx
+                content_text = extract_text_from_docx(fp)
+            elif ext == "xlsx" or ext == "xls" or fp.endswith((".xlsx", ".xls")):
+                from app.services.document_parser import extract_text_from_excel
+                content_text = extract_text_from_excel(fp)
+            elif ext == "pdf" or fp.endswith(".pdf"):
+                from app.services.document_parser import extract_text_from_pdf
+                content_text = extract_text_from_pdf(fp)
+            elif ext in ("txt", "html", "csv", "md"):
+                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                    content_text = fh.read()[:10000]
+            # 回写到 DB 方便下次预览
+            if content_text and not gf.content_text:
+                try:
+                    gf.content_text = content_text[:5000]
+                    from app.services.generated_file_service import engine
+                    from sqlmodel import Session as _S
+                    with _S(engine) as s:
+                        s.add(gf)
+                        s.commit()
+                except Exception:
+                    pass
+        except Exception as e:
+            content_text = f"[文件内容无法提取: {str(e)[:100]}]"
+
     return {
         "success": True,
         "data": {
             "id": gf.id,
             "title": gf.title,
-            "content_text": gf.content_text,
+            "content_text": content_text,
             "source_module": gf.source_module,
             "source_id": gf.source_id,
             "generated_format": gf.generated_format,

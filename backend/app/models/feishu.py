@@ -45,7 +45,8 @@ class FeishuBotConfig(SQLModel, table=True):
 class FeishuUserBinding(SQLModel, table=True):
     """飞书用户 ←→ 系统用户绑定
 
-    用户首次给任意 Bot 发消息时自动创建绑定记录，
+    用户首次给任意 Bot 发消息时自动创建待绑定记录，
+    管理员完成一对一绑定后才能访问系统数据。
     基于飞书 union_id（租户级统一 ID）识别用户身份。
     """
     __tablename__ = "feishu_user_binding"
@@ -67,7 +68,7 @@ class FeishuUserBinding(SQLModel, table=True):
         default=None,
         foreign_key="user.id",
         index=True,
-        description="绑定的系统用户 ID，首次可自动创建 Guest 后回填",
+        description="绑定的系统用户 ID；为空表示待管理员绑定，不能访问业务数据",
     )
     is_active: bool = Field(default=True)
     created_at: datetime = Field(default_factory=datetime.now)

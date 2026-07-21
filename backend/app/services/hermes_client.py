@@ -15,6 +15,9 @@ from app.services.hermes_task_tracker import get_tracker
 
 logger = logging.getLogger("hermes.client")
 
+# ── 大 prompt 阈值：超过此大小的 prompt 写入临时文件而非 CLI 参数 ──
+LARGE_PROMPT_THRESHOLD = int(os.environ.get("HERMES_LARGE_PROMPT_THRESHOLD", "40000"))
+
 # ── 超时等级（可通过环境变量覆盖） ──
 TIMEOUT_PRESETS = {
     "fast":   int(os.environ.get("HERMES_FAST_TIMEOUT", "30")),
@@ -23,7 +26,20 @@ TIMEOUT_PRESETS = {
     "heavy":  int(os.environ.get("HERMES_HEAVY_TIMEOUT", "300")),
 }
 
-DEFAULT_BIN = os.environ.get("HERMES_BIN", "/usr/local/bin/hermes")
+
+def _resolve_hermes_bin() -> str:
+    """解析 Hermes 二进制路径：环境变量 > pydantic settings > 默认值"""
+    bin_path = os.environ.get("HERMES_BIN", "")
+    if bin_path:
+        return bin_path
+    try:
+        from app.core.config import settings
+        return settings.HERMES_BIN
+    except Exception:
+        return "/usr/local/bin/hermes"
+
+
+DEFAULT_BIN = _resolve_hermes_bin()
 
 # Hermes 项目目录（soul.md / agents.md / mcp.json 所在位置）
 HERMES_PROJECT_DIR = os.environ.get(
@@ -53,6 +69,9 @@ class HermesResult:
     exit_code: Optional[int] = None
     error_type: Optional[str] = None
     elapsed_ms: float = 0.0
+    # ── 异步收集（pending 时有效，用 queue 替代 communicate 避免丢 stdout）──
+    _collector_thread: object = None   # threading.Thread
+    _output_queue: object = None       # queue.Queue → ("done"|"error", stdout, stderr, rc)
 
 
 class HermesClient:
@@ -136,6 +155,7 @@ class HermesClient:
                 timeout=timeout,
                 encoding="utf-8",
                 errors="replace",
+                input=prompt if self._needs_stdin(prompt) else None,
                 **self._call_kwargs(),
             )
             elapsed = (time.perf_counter() - t0) * 1000
@@ -238,22 +258,25 @@ class HermesClient:
         accept_hooks: bool = True,
         log_context: Optional[dict] = None,
     ) -> HermesResult:
-        """通过 Popen 非阻塞调用 Hermes，首次超时不杀进程。
+        """通过 Popen + 线程收集调用 Hermes，首次超时不杀进程，不丢 stdout。
 
-        与 call() 不同：首次 communicate(timeout=initial_timeout) 超时后，
-        进程不会被杀死，而是返回 HermesResult(pending=True, popen_handle=proc)。
-        调用方可以通过 wait_extended(proc, timeout) 继续等待结果。
+        与 call() 不同：使用守护线程调用 proc.communicate() 收集输出，
+        主线程通过 queue.Queue 等待。超时后进程和收集线程均保持存活，
+        stdout 不会丢失。调用方可通过 _output_queue 继续等待结果。
 
         Args:
             prompt: 传给 Hermes 的提示词
             initial_timeout: 首次等待秒数（超时后不杀进程）
-            extended_timeout: 扩展等待秒数（传递给 wait_extended 用到的预设值）
+            extended_timeout: 扩展等待秒数（仅供日志记录）
             accept_hooks: 是否添加 --accept-hooks 标志
             log_context: 附加日志上下文字典
 
         Returns:
-            HermesResult；若 pending=True 则 popen_handle 有值
+            HermesResult；若 pending=True 则 popen_handle + _output_queue 有值
         """
+        import queue
+        import threading as _thr
+
         ctx = log_context or {}
         ctx_str = " ".join(f"{k}={v}" for k, v in ctx.items()) if ctx else "-"
         caller = ctx.get("caller", "unknown")
@@ -268,16 +291,22 @@ class HermesClient:
         task_id = get_tracker().start_task(prompt, extended_timeout, caller)
 
         t0 = time.perf_counter()
+        use_stdin = self._needs_stdin(prompt)
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+            popen_kwargs = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
                 **self._call_kwargs(),
-            )
+            }
+            if use_stdin:
+                popen_kwargs["stdin"] = subprocess.PIPE
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            if use_stdin:
+                proc.stdin.write(prompt)
+                proc.stdin.close()
         except FileNotFoundError:
             elapsed = (time.perf_counter() - t0) * 1000
             logger.error("Hermes call_extended MISSING | %s | binary=%s", ctx_str, self.bin)
@@ -301,12 +330,26 @@ class HermesClient:
                 elapsed_ms=elapsed,
             )
 
+        # ── 守护线程收集输出：stdout 永远不会丢失 ──
+        output_q: queue.Queue = queue.Queue()
+
+        def _collect_output() -> None:
+            try:
+                out, err = proc.communicate()
+                output_q.put(("done", out or "", err or "", proc.returncode))
+            except Exception as _e:
+                output_q.put(("error", "", str(_e)[:500], -1))
+
+        collector = _thr.Thread(target=_collect_output, daemon=True, name="hermes-collect")
+        collector.start()
+
+        # ── 等待 initial_timeout ──
         try:
-            stdout, stderr = proc.communicate(timeout=initial_timeout)
+            status, stdout_s, stderr_s, rc = output_q.get(timeout=initial_timeout)
             elapsed = (time.perf_counter() - t0) * 1000
 
-            output = stdout.strip()
-            if proc.returncode == 0 and output:
+            output = stdout_s.strip()
+            if status == "done" and rc == 0 and output:
                 logger.info(
                     "Hermes call_extended OK (within init) | %s | elapsed=%.0fms | output_len=%d",
                     ctx_str, elapsed, len(output),
@@ -316,38 +359,40 @@ class HermesClient:
                 return HermesResult(
                     ok=True,
                     stdout=output,
-                    stderr=stderr.strip(),
+                    stderr=stderr_s.strip(),
                     exit_code=0,
                     elapsed_ms=elapsed,
                 )
             else:
-                stderr_tail = (stderr or "no stderr").strip()[:200]
+                stderr_tail = stderr_s.strip()[:200] if stderr_s else "no stderr"
                 logger.warning(
-                    "Hermes call_extended FAILED | %s | exit_code=%d | stderr=%s",
-                    ctx_str, proc.returncode, stderr_tail,
+                    "Hermes call_extended FAILED | %s | status=%s rc=%s | stderr=%s",
+                    ctx_str, status, rc, stderr_tail,
                 )
                 get_tracker().finish_task(task_id, ok=False, elapsed_ms=elapsed,
-                                          error_type="bad_exit", exit_code=proc.returncode)
+                                          error_type="bad_exit", exit_code=rc)
                 return HermesResult(
                     ok=False,
                     stdout=output,
-                    stderr=stderr.strip(),
-                    exit_code=proc.returncode,
+                    stderr=stderr_s.strip(),
+                    exit_code=rc,
                     error_type="bad_exit",
                     elapsed_ms=elapsed,
                 )
 
-        except subprocess.TimeoutExpired:
+        except queue.Empty:
+            # ── 首次超时：进程仍在运行，收集线程继续保持 ──
             elapsed = (time.perf_counter() - t0) * 1000
             logger.warning(
-                "Hermes call_extended PENDING (init timeout) | %s | init=%ds | elapsed=%.0fms → proc alive, returning handle",
+                "Hermes call_extended PENDING (init timeout) | %s | init=%ds | elapsed=%.0fms → proc alive, collector thread running",
                 ctx_str, initial_timeout, elapsed,
             )
-            # 不杀进程！返回 pending 状态，调用方可继续等待
             return HermesResult(
                 ok=False,
                 pending=True,
                 popen_handle=proc,
+                _collector_thread=collector,
+                _output_queue=output_q,
                 error_type="timeout",
                 elapsed_ms=elapsed,
             )
@@ -509,11 +554,24 @@ class HermesClient:
     # ── 私有 ──
 
     def _build_cmd(self, prompt: str, accept_hooks: bool = True) -> list:
-        """构建 Hermes 命令行参数。通过 --cwd 设置工作目录让 Hermes 加载项目文件。"""
-        cmd = [self.bin, "-z", prompt]
-        if accept_hooks:
-            cmd.append("--accept-hooks")
+        """构建 Hermes 命令行参数。
+
+        小 prompt → CLI -z 直接传递；超大 prompt → stdin 管道，避免 OS ARG_MAX 限制。
+        同时始终提供 stdin，作为 hermes 读取 prompt 的备用通道。
+        """
+        if len(prompt) > LARGE_PROMPT_THRESHOLD:
+            logger.info("Large prompt (%d chars), using stdin passthrough", len(prompt))
+            cmd = [self.bin, "--accept-hooks"] if accept_hooks else [self.bin]
+        else:
+            cmd = [self.bin, "-z", prompt]
+            if accept_hooks:
+                cmd.append("--accept-hooks")
         return cmd
+
+    @staticmethod
+    def _needs_stdin(prompt: str) -> bool:
+        """判断 prompt 是否应通过 stdin 传递（避免 CLI 参数过长）。"""
+        return len(prompt) > LARGE_PROMPT_THRESHOLD
 
     def _call_kwargs(self) -> dict:
         """子进程调用的额外参数：设置 cwd 到 Hermes 项目目录以加载 soul.md/agents.md/mcp.json。"""

@@ -109,12 +109,12 @@ const GUIDE_MODULES: GuideModule[] = [
 ];
 
 const AGENT_CATEGORIES: AgentCategory[] = [
-      { title: '项目管理', agents: ['WBS拆解', '进度计划', '流程图', '甘特图', '实施细则'] },
-      { title: '招标投标', agents: ['商务标编制', '技术标编制', '人员匹配', '单位推荐'] },
-      { title: '造价分析', agents: ['投资测算', '预算编制', '概算文件', '结算报告'] },
-      { title: '秘书文档', agents: ['日程推送', '工作提醒', '日志报送', '公文撰写', '报告格式化'] },
-      { title: '咨询报告', agents: ['可研报告', '分析报告', '法规查询', '咨询报告'] },
-      { title: '新媒体运营', agents: ['宣传文案', '平台运营', '海报设计', '视频脚本'] },
+      { key: 'project', title: '项目管理', items: ['WBS拆解', '进度计划', '流程图', '甘特图', '实施细则'] },
+      { key: 'bid', title: '招标投标', items: ['商务标编制', '技术标编制', '人员匹配', '单位推荐'] },
+      { key: 'cost', title: '造价分析', items: ['投资测算', '预算编制', '概算文件', '结算报告'] },
+      { key: 'secretary', title: '秘书文档', items: ['日程推送', '工作提醒', '日志报送', '公文撰写', '报告格式化'] },
+      { key: 'consulting', title: '咨询报告', items: ['可研报告', '分析报告', '法规查询', '咨询报告'] },
+      { key: 'social', title: '新媒体运营', items: ['宣传文案', '平台运营', '海报设计', '视频脚本'] },
     ]
 
 const buildWelcomeMessages = (userName?: string): Message[] => [

@@ -189,11 +189,9 @@ def read_projects(
         query = select(Project)
 
         if current_user.role == UserRole.GUEST:
-            query = query.options(selectinload(Project.tasks))
-            projects = session.exec(query.offset(offset).limit(limit)).all()
-            return [_build_guest_project_read(project) for project in projects]
+            return []
 
-        if current_user.role not in (UserRole.ADMIN, UserRole.PROJECT_MANAGER):
+        if current_user.role != UserRole.ADMIN:
             managed_projects = session.exec(select(Project).where(Project.manager_id == current_user.id)).all()
             managed_ids = {p.id for p in managed_projects if p.id is not None}
 
@@ -874,6 +872,7 @@ def delete_personnel_item(
     item = session.get(PersonnelPlanItem, item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Personnel item not found")
+    _require_project_detail_access(session.get(Project, item.project_id), current_user, session)
     session.delete(item)
     session.commit()
     return {"ok": True}
@@ -888,6 +887,7 @@ def update_personnel_item(
     db_item = session.get(PersonnelPlanItem, item_id)
     if not db_item:
         raise HTTPException(status_code=404, detail="Personnel item not found")
+    _require_project_detail_access(session.get(Project, db_item.project_id), current_user, session)
         
     update_data = item_update.dict(exclude_unset=True)
 
@@ -1127,6 +1127,7 @@ def delete_work_log(
     log = session.get(WorkLog, log_id)
     if not log:
         raise HTTPException(status_code=404, detail="Log not found")
+    _require_project_detail_access(session.get(Project, log.project_id), current_user, session)
     session.delete(log)
     session.commit()
     return {"ok": True}
@@ -1183,6 +1184,7 @@ def delete_participating_unit(
     unit = session.get(ParticipatingUnit, unit_id)
     if not unit:
         raise HTTPException(status_code=404, detail="Participating unit not found")
+    _require_project_detail_access(session.get(Project, unit.project_id), current_user, session)
     session.delete(unit)
     session.commit()
     return {"ok": True}

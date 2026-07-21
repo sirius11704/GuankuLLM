@@ -1,4 +1,5 @@
 """人员管理 API"""
+import logging
 from datetime import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,6 +13,8 @@ from app.models.personnel import (
 from app.models.user import User, UserRole
 from app.models.project import Project, PersonnelPlanItem, WorkLog
 from app.api import deps
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -32,6 +35,9 @@ def create_personnel(
     p = Personnel(**req.dict())
     session.add(p)
     session.commit(); session.refresh(p)
+    # 同步飞书绑定：如果设置了 feishu_union_id，自动绑定到 FeishuUserBinding
+    if req.feishu_union_id and req.system_user_id:
+        _sync_feishu_binding(session, req.feishu_union_id, req.system_user_id)
     return p
 
 
@@ -161,11 +167,78 @@ def update_personnel(
 ):
     p = session.get(Personnel, personnel_id)
     if not p: raise HTTPException(status_code=404, detail="人员不存在")
+    old_feishu = p.feishu_union_id
     for k, v in req.dict(exclude_unset=True).items():
         setattr(p, k, v)
     p.updated_at = datetime.now()
     session.add(p); session.commit(); session.refresh(p)
+    # 同步飞书绑定
+    _sync_personnel_feishu_binding(session, p, old_feishu)
     return p
+
+
+def _sync_personnel_feishu_binding(session: Session, p: Personnel, old_feishu: str | None):
+    """人员保存后同步 FeishuUserBinding：绑定 / 解绑 / 换绑"""
+    from app.models.feishu import FeishuUserBinding as FUB
+    new_uid = p.feishu_union_id
+
+    # 1. 如果旧绑定存在且已变化，先解除旧绑定
+    if old_feishu and old_feishu != new_uid:
+        old_binding = session.exec(select(FUB).where(FUB.feishu_union_id == old_feishu)).first()
+        if old_binding and old_binding.system_user_id == p.system_user_id:
+            old_binding.system_user_id = None
+            old_binding.updated_at = datetime.now()
+            session.add(old_binding)
+            session.commit()
+
+    # 2. 如果清空了 feishu_union_id，解绑
+    if not new_uid and old_feishu:
+        old_binding = session.exec(select(FUB).where(FUB.feishu_union_id == old_feishu)).first()
+        if old_binding and old_binding.system_user_id == p.system_user_id:
+            old_binding.system_user_id = None
+            old_binding.updated_at = datetime.now()
+            session.add(old_binding)
+            session.commit()
+
+    # 3. 设置新绑定
+    if new_uid and p.system_user_id:
+        _sync_feishu_binding(session, new_uid, p.system_user_id)
+
+
+def _sync_feishu_binding(session: Session, feishu_union_id: str, system_user_id: int):
+    """将指定 feishu_union_id 绑定到 system_user_id"""
+    from app.models.feishu import FeishuUserBinding as FUB
+    from app.models.user import User as UserModel
+
+    user = session.get(UserModel, system_user_id)
+    if not user:
+        return
+
+    binding = session.exec(select(FUB).where(FUB.feishu_union_id == feishu_union_id)).first()
+    existing_for_user = session.exec(
+        select(FUB).where(
+            FUB.system_user_id == system_user_id,
+            FUB.is_active == True,
+            FUB.feishu_union_id != feishu_union_id,
+        )
+    ).first()
+    if existing_for_user:
+        raise HTTPException(status_code=409, detail="该系统用户已绑定其他飞书账号；请先解绑后再绑定")
+    if binding:
+        binding.system_user_id = system_user_id
+        binding.updated_at = datetime.now()
+        session.add(binding)
+    else:
+        # 创建新绑定记录
+        binding = FUB(
+            feishu_union_id=feishu_union_id,
+            feishu_name=user.full_name or user.username,
+            system_user_id=system_user_id,
+            is_active=True,
+        )
+        session.add(binding)
+    session.commit()
+    logger.info("Feishu binding synced | union=%s -> user=%d", feishu_union_id[-8:], system_user_id)
 
 
 @router.delete("/{personnel_id}")

@@ -728,12 +728,13 @@ const HermesControl: React.FC = () => {
                 </Card>
               )}
 
-              {/* 飞书用户标签 */}
-                <Card title="飞书用户标签" variant="borderless" size="small" style={{ borderRadius: 12, marginBottom: 16 }}
+              {/* 飞书用户绑定状态（只读）—— 绑定请到「人员管理」页面 */}
+                <Card title="飞书用户绑定状态" variant="borderless" size="small" style={{ borderRadius: 12, marginBottom: 16 }}
                   extra={
                     <Space>
+                      <Tag color="blue" style={{ margin: 0 }}>只读</Tag>
                       <Text type="secondary" style={{ fontSize: 12 }}>
-                        用户首次发消息自动记录 · 可在人员管理中绑定系统账号
+                        绑定操作请前往「人员管理」页面
                       </Text>
                       <Button size="small" icon={<ReloadOutlined />} onClick={fetchFeishuBindings}>刷新</Button>
                     </Space>
@@ -743,17 +744,11 @@ const HermesControl: React.FC = () => {
                       { title: 'Union ID', dataIndex: 'feishu_union_id', key: 'union_id', width: 280,
                         render: (v: string) => <Text copyable code style={{ fontSize: 11 }}>{v}</Text> },
                       { title: '飞书名称', dataIndex: 'feishu_name', key: 'name', width: 100 },
-                      { title: '绑定系统用户', dataIndex: 'system_username', key: 'sys_user', width: 120,
-                        render: (v: string) => v ? <Tag color="blue">{v}</Tag> : <Tag color="orange">未绑定</Tag> },
+                      { title: '绑定状态', dataIndex: 'system_username', key: 'sys_user', width: 140,
+                        render: (v: string) =>
+                          v ? <Tag color="green">已绑定: {v}</Tag> : <Tag color="orange">未绑定</Tag> },
                       { title: '首次出现', dataIndex: 'created_at', key: 'created', width: 150,
                         render: (v: string) => v ? new Date(v).toLocaleString('zh-CN') : '-' },
-                      { title: '操作', key: 'actions', width: 80,
-                        render: (_: any, r: FeishuUserBindingItem) => (
-                          <Button size="small" onClick={() => handleBindFeishuUser(r.id)}
-                            disabled={!!r.system_user_id}>
-                            {r.system_user_id ? '已绑定' : '绑定'}
-                          </Button>
-                        )},
                     ]}
                   />
                 </Card>

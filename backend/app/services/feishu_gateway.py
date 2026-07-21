@@ -57,7 +57,9 @@ def _is_worker_alive(app_id):
 
 
 def _kill_all_workers():
-    """Kill all feishu_worker.py processes. Cross-worker safe."""
+    """Kill all feishu_worker.py processes belonging to this project only.
+    Cross-worker safe — validates each PID's cmdline to avoid killing
+    unrelated processes that happen to have the same script name."""
     killed = 0
     try:
         r = subprocess.run(
@@ -66,6 +68,18 @@ def _kill_all_workers():
         )
         pids = [int(p.strip()) for p in r.stdout.split("\n") if p.strip()]
         for pid in pids:
+            # Validate this PID belongs to our project
+            try:
+                with open(f"/proc/{pid}/cmdline", "r") as cf:
+                    cmdline = cf.read()
+                if _PID_DIR not in cmdline and _WORKER_SCRIPT not in cmdline:
+                    logger.info(
+                        "Skip foreign feishu_worker pid=%d (not in project)", pid,
+                    )
+                    continue
+            except (IOError, OSError):
+                pass  # Process already gone or can't read
+
             try:
                 _os.kill(pid, signal.SIGTERM)
                 killed += 1
@@ -122,10 +136,15 @@ def _get_bot_configs(session):
 
 
 def _bot_main(app_id):
-    """Spawn and monitor a feishu_worker subprocess. Auto-restart on crash."""
+    """Spawn and monitor a feishu_worker subprocess. Auto-restart on crash
+    with exponential backoff (3s → 6s → 12s → ... → max 300s).
+    Reset backoff after a successful connection lasting > 60s."""
+    crash_count = 0
+    consec_success = 0
+
     while not _stop.is_set():
         try:
-            logger.info("Feishu worker spawn | app=%s", app_id[:14])
+            logger.info("Feishu worker spawn | app=%s attempt=%d", app_id[:14], crash_count + 1)
             proc = subprocess.Popen(
                 [_VENV_PYTHON, _WORKER_SCRIPT, app_id],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -139,6 +158,7 @@ def _bot_main(app_id):
                     "connected_at": datetime.now(),
                 }
 
+            t_start = time.time()
             for line in proc.stdout:
                 line = line.strip()
                 if not line:
@@ -146,7 +166,14 @@ def _bot_main(app_id):
                 logger.info("Feishu worker[%s]: %s", app_id[:14], line)
 
             proc.wait()
-            logger.warning("Feishu worker exited | app=%s code=%d", app_id[:14], proc.returncode)
+            elapsed = time.time() - t_start
+            if elapsed > 60:
+                crash_count = 0
+                consec_success += 1
+            logger.warning(
+                "Feishu worker exited | app=%s code=%d elapsed=%.0fs successes=%d",
+                app_id[:14], proc.returncode, elapsed, consec_success,
+            )
 
         except Exception as e:
             logger.error("Feishu worker err | app=%s err=%s", app_id[:14], str(e)[:200])
@@ -154,8 +181,16 @@ def _bot_main(app_id):
         with _bot_lock:
             _bot_connections.pop(app_id, None)
 
-        if not _stop.is_set():
-            time.sleep(3)
+        if _stop.is_set():
+            break
+
+        crash_count += 1
+        delay = min(3 * (2 ** (crash_count - 1)), 300)
+        logger.info(
+            "Feishu worker backoff | app=%s delay=%ds crash_count=%d",
+            app_id[:14], delay, crash_count,
+        )
+        time.sleep(delay)
 
 
 def _ensure_system_config(session):

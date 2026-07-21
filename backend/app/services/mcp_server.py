@@ -24,7 +24,21 @@ from fastapi.responses import JSONResponse
 logger = logging.getLogger("mcp.server")
 
 MCP_PORT = int(os.environ.get("MCP_SERVER_PORT", "9100"))
-MCP_AUTH_TOKEN = os.environ.get("MCP_AUTH_TOKEN", "guankullm-internal-mcp-token")
+
+
+def _get_mcp_auth_token() -> str:
+    """解析 MCP 认证 Token：环境变量 > pydantic settings > 默认值"""
+    token = os.environ.get("MCP_AUTH_TOKEN", "")
+    if token:
+        return token
+    try:
+        from app.core.config import settings
+        return settings.MCP_AUTH_TOKEN
+    except Exception:
+        return "guankullm-internal-mcp-token"
+
+
+MCP_AUTH_TOKEN = _get_mcp_auth_token()
 
 mcp_app = FastAPI(title="GuankuLLM MCP Server", docs_url=None, redoc_url=None)
 

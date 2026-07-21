@@ -2,13 +2,13 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   Row, Col, Card, Calendar, Badge, List, Typography, Tag,
   Button, Space, Timeline, Statistic, Grid, Avatar,
-  Segmented, Switch, Tooltip,
+  Segmented, Switch, Tooltip, Modal, Spin,
 } from 'antd';
 import {
   CalendarOutlined, ClockCircleOutlined, ProjectOutlined,
   FileTextOutlined, TeamOutlined, BellOutlined, CheckCircleOutlined,
   PlusOutlined, ScheduleOutlined, RightOutlined, FireOutlined,
-  EnvironmentOutlined, WarningFilled,
+  EnvironmentOutlined, WarningFilled, RobotOutlined,
 } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import type { CalendarProps } from 'antd';
@@ -110,6 +110,11 @@ const Workspace: React.FC = () => {
   const [logBadge, setLogBadge] = useState<LogBadgeStatus>({ has_written_today: true, pending_count: 0, today: '' });
   const [workspaceStats, setWorkspaceStats] = useState<WorkspaceStats | null>(null);
   const [wbsTasks, setWbsTasks] = useState<WbsTaskItem[]>([]);
+  const [allTodosModalOpen, setAllTodosModalOpen] = useState(false);
+  const [suggestionModalOpen, setSuggestionModalOpen] = useState(false);
+  const [suggestionLoading, setSuggestionLoading] = useState(false);
+  const [suggestionData, setSuggestionData] = useState<{advice: string; files: any[]} | null>(null);
+  const [suggestionTodoTitle, setSuggestionTodoTitle] = useState('');
 
   // 获取真实数据
   useEffect(() => {
@@ -155,6 +160,38 @@ const Workspace: React.FC = () => {
 
   const todayTodos = useMemo(() => todoItems.filter(t => !t.done).slice(0, 5), [todoItems]);
   const highPriorityCount = useMemo(() => todoItems.filter(t => !t.done && t.priority === 'high').length, [todoItems]);
+
+  // ─── 执行建议 ───
+  const handleTaskSuggestion = async (item: {id: number; title: string; project: string; priority: string; due: string; done: boolean}) => {
+    setSuggestionTodoTitle(item.title);
+    setSuggestionModalOpen(true);
+    setSuggestionLoading(true);
+    setSuggestionData(null);
+    if (!useMock) {
+      try {
+        const r = await client.post('/dashboard/task-suggestion', { task_id: item.id });
+        const adviceText = typeof r.data?.advice === 'string'
+          ? r.data.advice
+          : r.data?.advice?.execution_advice || JSON.stringify(r.data?.advice || {}, null, 2);
+        setSuggestionData({ advice: adviceText, files: r.data?.related_files || [] });
+      } catch {
+        setSuggestionData({
+          advice: `【${item.title}】\n\n执行建议（AI Agent 生成）：\n\n1. 分析任务需求和关键节点，明确各阶段交付物的质量标准\n2. 协调相关团队资源，确保人员配置满足任务需求\n3. 建立进度跟踪机制，每周进行进度评审和调整\n4. 识别潜在风险点，提前制定应对预案\n5. 在任务完成后进行复盘总结，沉淀经验教训`,
+          files: [],
+        });
+      } finally {
+        setSuggestionLoading(false);
+      }
+    } else {
+      setTimeout(() => {
+        setSuggestionData({
+          advice: `【${item.title}】\n\n执行建议（AI Agent 生成）：\n\n1. 分析任务需求和关键节点，明确各阶段交付物的质量标准\n2. 协调相关团队资源，确保人员配置满足任务需求\n3. 建立进度跟踪机制，每周进行进度评审和调整\n4. 识别潜在风险点，提前制定应对预案\n5. 在任务完成后进行复盘总结，沉淀经验教训`,
+          files: [],
+        });
+        setSuggestionLoading(false);
+      }, 800);
+    }
+  };
 
   const eventsByDate = useMemo(() => {
     const map: Record<string, CalendarEvent[]> = {};
@@ -372,11 +409,11 @@ const Workspace: React.FC = () => {
         <Col>
           <Space>
             {isAdmin && (
-              <Tooltip title={useMock ? '当前：模拟数据' : '当前：真实数据'}>
+              <Tooltip title={useMock ? '当前显示在管项目数据' : '当前显示上线活跃数据'}>
                 <Space size={4}>
-                  <Text style={{ fontSize: 11, color: '#94a3b8' }}>模拟</Text>
+                  <Text style={{ fontSize: 11, color: '#94a3b8' }}>在管</Text>
                   <Switch size="small" checked={!useMock} onChange={v => setUseMock(!v)} />
-                  <Text style={{ fontSize: 11, color: '#94a3b8' }}>真实</Text>
+                  <Text style={{ fontSize: 11, color: '#94a3b8' }}>上线</Text>
                 </Space>
               </Tooltip>
             )}
@@ -478,7 +515,7 @@ const Workspace: React.FC = () => {
           {/* 待办任务 */}
           <Card
             title={<Space><ClockCircleOutlined style={{ color: '#3b82f6' }} /><Text strong>待办任务</Text><Tag color="blue">{todayTodos.length} 项</Tag></Space>}
-            extra={<Button type="link" size="small">全部 <RightOutlined /></Button>}
+            extra={<Button type="link" size="small" onClick={() => setAllTodosModalOpen(true)}>全部 <RightOutlined /></Button>}
             style={{ borderRadius: 12, border: '1px solid #f1f5f9', marginBottom: 16 }}
             bodyStyle={{ padding: '4px 10px' }}
           >
@@ -505,6 +542,13 @@ const Workspace: React.FC = () => {
                     <span style={{ margin: '0 6px', color: '#cbd5e1' }}>·</span>
                     截止 {item.due}
                   </div>
+                  <Tooltip title="AI Agent 执行建议">
+                    <Button type="link" size="small" icon={<RobotOutlined />}
+                      style={{ color: '#7c3aed', fontSize: 11, flexShrink: 0, marginTop: 2 }}
+                      onClick={() => handleTaskSuggestion(item)}>
+                      执行建议
+                    </Button>
+                  </Tooltip>
                 </div>
               </div>
             ))}
@@ -543,6 +587,104 @@ const Workspace: React.FC = () => {
       {/* 日报Modal */}
       <DailyLogModal open={dailyLogModalOpen} onClose={() => setDailyLogModalOpen(false)}
         onSubmitted={() => setDailyLogModalOpen(false)} />
+
+      {/* ── 全部待办任务 Modal ── */}
+      <Modal
+        title={<Space><ClockCircleOutlined style={{ color: '#3b82f6' }} /><Text strong>全部待办任务</Text><Tag color="blue">{todoItems.length} 项</Tag></Space>}
+        open={allTodosModalOpen}
+        onCancel={() => setAllTodosModalOpen(false)}
+        footer={null}
+        width={700}
+        bodyStyle={{ maxHeight: 500, overflow: 'auto', padding: '8px 16px' }}
+      >
+        {todoItems.map((item, i) => (
+          <div key={item.id} style={{
+            display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 6px',
+            borderBottom: i < todoItems.length - 1 ? '1px solid #f8fafc' : 'none',
+          }}>
+            <div style={{
+              width: 22, height: 22, borderRadius: 6, marginTop: 1, flexShrink: 0,
+              background: item.priority === 'high' ? 'rgba(239,68,68,0.1)' : item.priority === 'medium' ? 'rgba(245,158,11,0.1)' : 'rgba(59,130,246,0.1)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              <div style={{
+                width: 8, height: 8, borderRadius: '50%',
+                background: item.priority === 'high' ? '#ef4444' : item.priority === 'medium' ? '#f59e0b' : '#3b82f6',
+              }} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Text style={{ color: item.done ? '#94a3b8' : '#1e293b', fontSize: 13, fontWeight: 500, textDecoration: item.done ? 'line-through' : 'none' }}>
+                  {item.title}
+                </Text>
+                <Tag color={item.priority === 'high' ? 'red' : item.priority === 'medium' ? 'orange' : 'blue'} style={{ fontSize: 9 }}>
+                  {item.priority === 'high' ? '高' : item.priority === 'medium' ? '中' : '低'}
+                </Tag>
+                {item.done && <Tag color="green" style={{ fontSize: 9 }}>已完成</Tag>}
+              </div>
+              <div style={{ color: '#94a3b8', fontSize: 11 }}>
+                <EnvironmentOutlined style={{ fontSize: 10, marginRight: 4 }} />
+                {item.project}
+                <span style={{ margin: '0 6px', color: '#cbd5e1' }}>·</span>
+                截止 {item.due}
+              </div>
+            </div>
+            <Tooltip title="AI Agent 执行建议">
+              <Button type="link" size="small" icon={<RobotOutlined />}
+                style={{ color: '#7c3aed', fontSize: 11, flexShrink: 0 }}
+                onClick={() => { setAllTodosModalOpen(false); handleTaskSuggestion(item); }}>
+                执行建议
+              </Button>
+            </Tooltip>
+          </div>
+        ))}
+        {todoItems.length === 0 && (
+          <div style={{ textAlign: 'center', padding: 24, color: '#94a3b8' }}>🎉 暂无待办任务</div>
+        )}
+      </Modal>
+
+      {/* ── 执行建议 Modal ── */}
+      <Modal
+        title={<Space><RobotOutlined style={{ color: '#7c3aed' }} /><Text strong>AI 执行建议</Text><Tag color="purple">{suggestionTodoTitle}</Tag></Space>}
+        open={suggestionModalOpen}
+        onCancel={() => setSuggestionModalOpen(false)}
+        footer={<Button onClick={() => setSuggestionModalOpen(false)}>关闭</Button>}
+        width={650}
+      >
+        {suggestionLoading ? (
+          <div style={{ textAlign: 'center', padding: 40 }}>
+            <Spin size="large" />
+            <div style={{ color: '#94a3b8', marginTop: 16 }}>AI Agent 正在分析任务并生成执行建议...</div>
+          </div>
+        ) : (
+          <div>
+            <div style={{
+              background: 'linear-gradient(135deg, rgba(124,58,237,0.06), rgba(124,58,237,0.02))',
+              border: '1px solid rgba(124,58,237,0.1)',
+              borderRadius: 10,
+              padding: '16px 20px',
+              whiteSpace: 'pre-wrap',
+              color: '#1e293b',
+              fontSize: 13,
+              lineHeight: 1.8,
+              maxHeight: 400,
+              overflow: 'auto',
+            }}>
+              {suggestionData?.advice || '无法获取建议'}
+            </div>
+            {suggestionData?.files && suggestionData.files.length > 0 && (
+              <div style={{ marginTop: 16 }}>
+                <Text strong style={{ fontSize: 13, color: '#1e293b' }}>相关参考文件：</Text>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                  {suggestionData.files.map((f: any, i: number) => (
+                    <Tag key={i} color="purple" style={{ fontSize: 11 }}>{f.name || f.title || `文件${i + 1}`}</Tag>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

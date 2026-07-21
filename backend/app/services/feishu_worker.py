@@ -69,18 +69,32 @@ def _handle_event(config: Any, event_data: Any) -> None:
         if chat_type != "p2p":
             mentions = getattr(message, "mentions", []) or []
             mentioned = False
+            bot_name = (config.bot_name or "").strip()
+
+            # Strategy 1: Check mentions array by name (case-insensitive)
             for m in mentions:
-                mid = getattr(m, "id", None) if hasattr(m, "id") else (m.get("id", {}) if isinstance(m, dict) else None)
-                if mid:
-                    if hasattr(mid, "app_id") and getattr(mid, "app_id", "") == config.app_id:
-                        mentioned = True; break
-                    if isinstance(mid, dict) and mid.get("app_id") == config.app_id:
-                        mentioned = True; break
-                mname = getattr(m, "name", "") or (m.get("name", "") if isinstance(m, dict) else "")
-                logger.info("MENTION_CHECK bot=%s mention_name=%s match=%s", config.bot_name, mname, mname == config.bot_name)
-                if mname == config.bot_name:
-                    mentioned = True; break
+                mname = (getattr(m, "name", "") or "").strip() if not isinstance(m, dict) else (m.get("name", "") or "").strip()
+                if mname and bot_name and mname.lower() == bot_name.lower():
+                    mentioned = True
+                    logger.info("MENTION_MATCH bot=%s via name=%s", bot_name, mname)
+                    break
+
+            # Strategy 2: Content-based fallback — parse message text for @BotName
+            if not mentioned and bot_name:
+                try:
+                    content_text = json.loads(content_str).get("text", "")
+                except Exception:
+                    content_text = content_str or ""
+                if ("@" + bot_name) in content_text:
+                    mentioned = True
+                    logger.info("MENTION_MATCH bot=%s via content @mention", bot_name)
+                elif any(tag in content_text for tag in ("@所有人", "@all", "@everyone")):
+                    mentioned = True
+                    logger.info("MENTION_MATCH bot=%s via @all/@everyone", bot_name)
+
             if not mentioned:
+                logger.warning("GROUP_MSG_DROPPED bot=%s chat=%s mentions=%d — not @mentioned",
+                               bot_name, chat_id[-10:], len(mentions))
                 return
 
         # Dedup by message_id
@@ -110,6 +124,7 @@ def _handle_event(config: Any, event_data: Any) -> None:
         logger.info("Event | bot=%s type=%s union=%s", config.bot_name, msg_type, union_id[-12:] if union_id else "?")
 
         with Session(engine) as session:
+            system_user_id = 0
             if union_id:
                 existing = session.exec(
                     select(FeishuUserBinding).where(FeishuUserBinding.feishu_union_id == union_id)
@@ -117,15 +132,79 @@ def _handle_event(config: Any, event_data: Any) -> None:
                 if not existing:
                     session.add(FeishuUserBinding(feishu_union_id=union_id, feishu_name=union_id[-8:]))
                     session.commit()
+                elif existing.is_active and existing.system_user_id:
+                    system_user_id = existing.system_user_id
 
             if msg_type == "text":
                 try: text = json.loads(content_str).get("text", "")
                 except Exception: text = content_str.strip()
+
+                # Only bound users may contribute to AI context. This avoids
+                # unbound messages being archived under a shared identity.
+                try:
+                    if system_user_id:
+                        from app.services.context_manager import append_to_window, enqueue_archive
+                        append_to_window(config.app_id, chat_id, union_id, "user", text, chat_type)
+                        enqueue_archive(config.app_id, chat_id, system_user_id, union_id,
+                                        message_id, text, "user", config.agent_key)
+                except Exception:
+                    pass  # 上下文写入失败不影响主流程
+
+                handle_text_message(session, None, text, config, chat_id, union_id, chat_type=chat_type)
+            elif msg_type == "post":
+                # 飞书长消息自动转为 post（富文本）格式
+                # content 结构: {"content": [[{"tag":"text","text":"..."}, ...], ...]}
+                text = ""
+                try:
+                    post_obj = json.loads(content_str)
+                    post_blocks = post_obj.get("content", [])
+                    for para in post_blocks:
+                        if isinstance(para, list):
+                            for elem in para:
+                                if isinstance(elem, dict) and elem.get("tag") == "text":
+                                    text += elem.get("text", "")
+                        elif isinstance(para, dict):
+                            if para.get("tag") == "text":
+                                text += para.get("text", "")
+                            elif para.get("tag") == "a":
+                                text += para.get("text", "") + para.get("href", "")
+                except Exception:
+                    text = content_str.strip()
+                text = text.strip()
+                if not text:
+                    logger.warning("Post message with empty text, dropping")
+                    return
+
+                logger.info("Post->Text | len=%d chat=%s", len(text), chat_id[-10:])
+
+                try:
+                    if system_user_id:
+                        from app.services.context_manager import append_to_window, enqueue_archive
+                        append_to_window(config.app_id, chat_id, union_id, "user", text, chat_type)
+                        enqueue_archive(config.app_id, chat_id, system_user_id, union_id,
+                                        message_id, text, "user", config.agent_key)
+                except Exception:
+                    pass
+
                 handle_text_message(session, None, text, config, chat_id, union_id, chat_type=chat_type)
             elif msg_type == "file":
+                # file_key is nested in content JSON: {"file_key": "file_xxx"}
                 fk = getattr(message, "file_key", "") or ""
+                if not fk:
+                    try:
+                        fk = json.loads(content_str).get("file_key", "")
+                    except Exception:
+                        pass
                 fn = getattr(message, "file_name", "unknown") or "unknown"
-                handle_file_message(session, None, fk, fn, config, chat_id, union_id, chat_type=chat_type)
+                if not fn or fn == "unknown":
+                    try:
+                        fn = json.loads(content_str).get("file_name", "unknown")
+                    except Exception:
+                        pass
+                handle_file_message(
+                    session, None, fk, fn, config, chat_id, union_id,
+                    chat_type=chat_type, message_id=message_id,
+                )
             elif msg_type == "image":
                 ik = getattr(message, "image_key", "") or ""
                 handle_image_message(session, None, ik, config, chat_id, union_id, chat_type=chat_type)

@@ -264,35 +264,43 @@ def hermes_chat_control(
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
+    """管理员 Agent 对话控制。通过 unified_hermes_chat 统一入口，
+    确保 Hermes 获得完整的 MCP 工具访问和 Agent 上下文。"""
     agent = session.get(Agent, req.agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent 不存在")
 
-    context = f"""
-【当前 Agent 上下文】
-- 名称：{agent.name}
-- 角色：{agent.role_description}
-- 绑定的 MCP Server：{agent.bound_mcp}
-- 已安装 Skills：{json.loads(agent.skills_json or '[]')}
+    from app.services.unified_hermes_service import unified_hermes_chat
 
-【用户请求】
-{req.message}
+    # 构建带 Skill 管理指引的系统提示
+    system_prompt_extra = (
+        "【管理员控制台模式】\n"
+        "你是系统管理员，拥有最高权限。你可以通过 MCP 工具直接查询和操作系统真实数据。\n"
+        "当前管理的是 Agent「{}」(agent_key='{}')，已安装 Skills: {}。\n"
+        "关键工具（必须优先使用，不要凭记忆猜测）：\n"
+        "- 调用 get_available_agents → 查看所有活跃 Agent 实体及其已安装 Skills\n"
+        "- 调用 manage_agent_skills → 给任意 Agent 添加/移除 Skill\n"
+        "- 调用 get_agent_role → 查看任一 Agent 的详细角色定义\n"
+        "- 调用 add_mcp_server → 管理 MCP Server 配置\n"
+        "收到 Skill 管理请求时：先调用 get_available_agents 确认目标 Agent 存在，再操作。\n"
+        "回复简洁、表格优先。操作完成后简要报告结果。"
+    ).format(
+        agent.name, agent.agent_key,
+        json.loads(agent.skills_json or "[]"),
+    )
 
-你是 Hermes Agent 管理助手。请根据以上 Agent 上下文和用户请求：
-1. 如果用户需要搜索 skills，告知搜索命令
-2. 如果用户需要安装 skill，告知安装方法
-3. 如果用户需要查看可用的 MCP，告知如何查看
-4. 给出具体、可操作的建议
-"""
+    reply = unified_hermes_chat(
+        session=session,
+        user=current_user,
+        message=req.message,
+        agent_key="admin",
+        channel="admin_console",
+        timeout=240,
+        system_prompt_extra=system_prompt_extra,
+        skip_persistence=True,
+    )
 
-    result = _run_hermes(["-z", context], timeout=120)
-
-    if result["success"]:
-        return ChatControlResponse(
-            reply=result["stdout"],
-            actions_taken=["已通过 Hermes 处理"],
-        )
     return ChatControlResponse(
-        reply=f"Hermes 处理出错：{result['stderr']}",
-        actions_taken=[],
+        reply=reply,
+        actions_taken=["已通过 Hermes 管理员控制台处理"],
     )

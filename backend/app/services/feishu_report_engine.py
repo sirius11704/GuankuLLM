@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
@@ -52,6 +53,43 @@ def _get_cached_token(app_id: str, app_secret: str) -> str:
     except Exception as e:
         logger.error("Token fetch failed for %s: %s", app_id[-8:], str(e)[:100])
         return ""
+
+
+# ── Budget 配置 ──
+_BUDGET_CACHE: dict[str, tuple[int, float]] = {}  # key → (value, expires_at)
+
+
+def _get_token_budget() -> int:
+    """从 SystemConfig 读取 token 预算，带 60s 内存缓存。"""
+    from app.database import engine
+    from sqlmodel import Session, select
+    from app.models.system import SystemConfig
+
+    cache_key = "feishu_token_budget"
+    now = time.time()
+    cached = _BUDGET_CACHE.get(cache_key)
+    if cached:
+        val, expires = cached
+        if now < expires:
+            return val
+
+    try:
+        with Session(engine) as s:
+            cfg = s.exec(
+                select(SystemConfig).where(SystemConfig.key == cache_key)
+            ).first()
+            if cfg and cfg.value:
+                val = int(cfg.value)
+            else:
+                val = 1_000_000
+                # Auto-seed default
+                s.add(SystemConfig(key=cache_key, value=str(val)))
+                s.commit()
+    except Exception:
+        val = 1_000_000
+
+    _BUDGET_CACHE[cache_key] = (val, now + 60)
+    return val
 
 
 # ── 消息发送 ──
@@ -209,7 +247,7 @@ class FeishuReportEngine:
 
         monthly = await _range_tokens(ms, today)
         daily_avg = monthly // max(passed, 1)
-        budget = 1_000_000
+        budget = _get_token_budget()
         usage_pct = round(monthly / budget * 100, 1) if budget else 0
         remaining = max(days_in - passed, 0)
         days_left = str((budget - monthly) // daily_avg) if daily_avg and budget > monthly else "N/A"

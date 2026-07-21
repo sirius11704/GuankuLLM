@@ -177,7 +177,8 @@ def generate_file(
 1. 根据文件类型选择正确的 Python 库:
    - docx → from docx import Document; from docx.shared import Pt, Cm, Inches, RGBColor
    - xlsx → from openpyxl import Workbook; from openpyxl.styles import Font, Alignment
-   - ppt → from pptx import Presentation; from pptx.util import Inches, Pt
+   - ppt → 【禁止写 Python 代码！】请使用 dashi-ppt 技能生成 PPT（见 MCP_HINT_SECRETARY 指令）
+   - ppt → 仅读取内容可用：from pptx import Presentation（只读，不生成）
 
 2. 按照【格式配置】中的 styles 数组逐项设置格式:
    - 遍历每个 style 元素，根据 element 字段识别目标段落类型

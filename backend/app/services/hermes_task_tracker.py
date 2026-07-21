@@ -190,7 +190,11 @@ class HermesTaskTracker:
             _file_unlock(fd)
 
         # 无锁检测（耗时操作）
-        hermes_bin = os.environ.get("HERMES_BIN", "/usr/local/bin/hermes")
+        try:
+            from app.core.config import settings
+            hermes_bin = settings.HERMES_BIN
+        except Exception:
+            hermes_bin = os.environ.get("HERMES_BIN", "/usr/local/bin/hermes")
         version = ""
         health = None
         if not os.path.isfile(hermes_bin):

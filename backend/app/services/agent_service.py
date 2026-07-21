@@ -182,6 +182,9 @@ def is_project_manager(project: Project, current_user: User) -> bool:
 def list_projects(session: Session, current_user: User) -> str:
     """List all accessible projects."""
     statement = select(Project)
+    accessible_ids = get_accessible_project_ids(current_user, session)
+    if accessible_ids is not None:
+        statement = statement.where(Project.id.in_(accessible_ids))
     projects = session.exec(statement).all()
     if not projects:
         return "当前没有任何项目。"
@@ -196,6 +199,8 @@ def get_project_details(project_id: int, session: Session, current_user: User) -
     project = session.get(Project, project_id)
     if not project:
         return f"未找到 ID 为 {project_id} 的项目。"
+    if not user_can_access_project(project, current_user, session):
+        return "权限不足：您无权访问该项目。"
     
     tasks = session.exec(select(Task).where(Task.project_id == project_id)).all()
     task_str = "\n".join([f"  - [Task ID: {t.id}] {t.name} (状态: {t.status}, 负责人: {t.assignee_name})" for t in tasks])
@@ -616,7 +621,12 @@ def list_editor_documents(module_type: Optional[str], project_name: Optional[str
 
 def search_knowledge(query: str, session: Session, current_user: User) -> str:
     """Search the knowledge base for information."""
-    items = search_knowledge_with_priority(query, project_id=None, session=session)
+    # A generic query may use shared references, but must not surface project
+    # documents until the user has selected an authorized project.
+    items = [
+        item for item in search_knowledge_with_priority(query, project_id=None, session=session)
+        if item.project_id is None
+    ]
     if not items:
         return "未在知识库中找到相关信息。"
     

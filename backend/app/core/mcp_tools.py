@@ -27,6 +27,7 @@ from app.services.token_usage_service import (
     record_token_usage,
     is_admin,
 )
+from app.core.hermes_scope import verify_execution_scope
 
 logger = logging.getLogger("mcp.tools")
 
@@ -52,8 +53,9 @@ TOOL_DEFINITIONS = [
                     "type": "integer",
                     "description": "关联项目 ID，传此参数时项目文件优先级最高",
                 },
+                "scope_token": {"type": "string", "description": "本次调用的系统数据范围令牌"},
             },
-            "required": ["query"],
+            "required": ["query", "scope_token"],
         },
     },
     {
@@ -74,7 +76,9 @@ TOOL_DEFINITIONS = [
                     "type": "string",
                     "description": "飞书 union_id（当 user_id 未知时）",
                 },
+                "scope_token": {"type": "string", "description": "本次调用的系统数据范围令牌"},
             },
+            "required": ["scope_token"],
         },
     },
     {
@@ -86,8 +90,40 @@ TOOL_DEFINITIONS = [
                 "user_id": {"type": "integer", "description": "系统用户 ID"},
                 "limit": {"type": "integer", "description": "返回轮数，默认 10", "default": 10},
                 "agent_key": {"type": "string", "description": "按 agent 筛选（可选）"},
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
             },
-            "required": ["user_id"],
+            "required": ["scope_token"],
+        },
+    },
+    {
+        "name": "save_agent_context",
+        "description": "保存 Agent 自身记忆（每次对话后调用）。记录对话摘要、关键收获、成功模式，用于自我进化。agent_key 必填。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_id": {"type": "integer", "description": "系统用户 ID"},
+                "agent_key": {"type": "string", "description": "当前 Agent key（必填）"},
+                "summary": {"type": "string", "description": "本次对话摘要（500字以内）"},
+                "key_points": {"type": "string", "description": "关键收获，每行一条"},
+                "tags": {"type": "string", "description": "标签，逗号分隔"},
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
+            },
+            "required": ["summary", "scope_token"],
+        },
+    },
+    {
+        "name": "search_agent_context",
+        "description": "搜索本 Agent 的历史记忆（跨用户统计 + 单用户回忆）。用于自我进化和上下文回忆。agent_key 必填。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_id": {"type": "integer", "description": "系统用户 ID（传0搜索全部用户）", "default": 0},
+                "agent_key": {"type": "string", "description": "当前 Agent key（必填）"},
+                "query": {"type": "string", "description": "搜索关键词"},
+                "limit": {"type": "integer", "description": "返回条数，默认10", "default": 10},
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
+            },
+            "required": ["scope_token"],
         },
     },
     {
@@ -114,8 +150,9 @@ TOOL_DEFINITIONS = [
                 "input_tokens": {"type": "integer", "description": "输入 token 数"},
                 "output_tokens": {"type": "integer", "description": "输出 token 数"},
                 "agent_key": {"type": "string", "description": "使用的 Agent key"},
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
             },
-            "required": ["user_id", "input_tokens", "output_tokens"],
+            "required": ["input_tokens", "output_tokens", "scope_token"],
         },
     },
     {
@@ -137,19 +174,22 @@ TOOL_DEFINITIONS = [
                     "description": "分类: preference / habit / fact / instruction",
                     "default": "preference",
                 },
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
             },
-            "required": ["user_id", "key", "value"],
+            "required": ["key", "value", "scope_token"],
         },
     },
     {
         "name": "get_project_context",
-        "description": "获取项目摘要信息（名称、类型、WBS 任务数、最近日志）。当用户提及具体项目时调用。",
+        "description": "获取项目摘要信息（名称、类型、WBS 任务数、最近日志）。当用户提及具体项目时调用。支持按 project_id 精确定位或 project_name 模糊搜索（优先用 project_name，支持部分名称匹配如'金地'可匹配'金地广场项目'）。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "integer", "description": "项目 ID"},
+                "project_id": {"type": "integer", "description": "项目 ID（精确查找，已知 ID 时使用）"},
+                "project_name": {"type": "string", "description": "项目名称关键词（模糊搜索，支持部分匹配。例如输入'金地'可匹配'金地广场项目'，输入'工体'可匹配'北京工人体育场改造复建咨询'）"},
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
             },
-            "required": ["project_id"],
+            "required": ["scope_token"],
         },
     },
     {
@@ -191,8 +231,9 @@ TOOL_DEFINITIONS = [
                     "type": "string",
                     "description": "用户名（冗余，方便查询）",
                 },
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
             },
-            "required": ["agent_key", "task_description"],
+            "required": ["agent_key", "task_description", "scope_token"],
         },
     },
     {
@@ -205,8 +246,9 @@ TOOL_DEFINITIONS = [
                     "type": "integer",
                     "description": "delegate_task 返回的任务 ID",
                 },
+                "scope_token": {"type": "string", "description": "本次调用的数据范围令牌"},
             },
-            "required": ["task_id"],
+            "required": ["task_id", "scope_token"],
         },
     },
     {
@@ -262,12 +304,34 @@ def _resolve_user(session, user_id=0, wecom_user_id="", feishu_union_id=""):
 # ── 工具实现 ──
 
 
-def tool_search_knowledge(session, query="", limit=5, project_id=0):
+def tool_search_knowledge(session, query="", limit=5, project_id=0, _scope_user_id=0, **_):
     """搜索知识库。"""
     try:
+        user = session.get(User, _scope_user_id)
+        if not user:
+            return {"success": False, "error": "数据范围无效", "items": []}
+        if project_id:
+            from app.services.agent_service import user_can_access_project
+            project = session.get(Project, project_id)
+            if not project or not user_can_access_project(project, user, session):
+                return {"success": False, "error": "无权访问该项目的知识资料", "items": []}
         pid = project_id if project_id else None
         actual_limit = min(max(limit, 1), 10)
-        items = search_knowledge_with_priority(query, pid, session, limit=actual_limit)
+        # The ranking service intentionally considers all project documents.
+        # Apply the access filter afterwards so another project's files can
+        # never appear as a low-priority match.
+        raw_items = search_knowledge_with_priority(query, pid, session, limit=actual_limit * 4)
+        if project_id:
+            allowed_project_ids = {project_id}
+        else:
+            # Without an explicit project, return shared knowledge only. The
+            # agent must ask the user to select a project before using project
+            # documents.
+            allowed_project_ids = set()
+        items = [
+            item for item in raw_items
+            if item.project_id is None or item.project_id in allowed_project_ids
+        ][:actual_limit]
         context = format_knowledge_context(items)
 
         results = []
@@ -292,10 +356,10 @@ def tool_search_knowledge(session, query="", limit=5, project_id=0):
         return {"success": False, "error": str(e)[:200], "items": []}
 
 
-def tool_get_user_context(session, user_id=0, wecom_user_id="", feishu_union_id=""):
+def tool_get_user_context(session, user_id=0, wecom_user_id="", feishu_union_id="", _scope_user_id=0, **_):
     """获取用户上下文。"""
     try:
-        user = _resolve_user(session, user_id, wecom_user_id, feishu_union_id)
+        user = session.get(User, _scope_user_id)
         if not user:
             return {
                 "success": False, "error": "用户未找到",
@@ -348,6 +412,16 @@ def tool_get_user_context(session, user_id=0, wecom_user_id="", feishu_union_id=
                 "name": fb.feishu_name,
             })
 
+        from app.services.agent_service import get_accessible_project_ids
+        project_ids = get_accessible_project_ids(user, session)
+        project_query = select(Project)
+        if project_ids is not None:
+            project_query = project_query.where(Project.id.in_(project_ids))
+        accessible_projects = [
+            {"id": p.id, "name": p.name, "status": p.status}
+            for p in session.exec(project_query).all()
+        ]
+
         # 人格配置
         persona = None
         if wb:
@@ -372,6 +446,7 @@ def tool_get_user_context(session, user_id=0, wecom_user_id="", feishu_union_id=
             "preferences": preferences,
             "persona": persona,
             "bindings": wecom_bindings + feishu_bindings,
+            "accessible_projects": accessible_projects,
         }
     except Exception as e:
         logger.error("get_user_context FAILED | error=%s", str(e)[:200])
@@ -381,19 +456,25 @@ def tool_get_user_context(session, user_id=0, wecom_user_id="", feishu_union_id=
         }
 
 
-def tool_get_conversation_history(session, user_id=0, limit=10, agent_key=""):
-    """获取对话历史。"""
+def tool_get_conversation_history(session, user_id=0, limit=10, agent_key="", _scope_user_id=0, _scope_agent_key="", **_):
+    """获取对话历史。agent_key 必填——每个 Agent 只能看到自己的历史。"""
     try:
+        user_id = _scope_user_id
+        agent_key = _scope_agent_key
+        if not user_id or not agent_key:
+            return {
+                "success": False,
+                "error": "agent_key 是必填参数。请传入当前 Agent 的 agent_key 以隔离对话历史。",
+                "conversations": [],
+            }
+
         query = select(HermesConversation).where(
             HermesConversation.user_id == user_id,
+            HermesConversation.agent_key == agent_key,
         )
-        if agent_key:
-            query = query.where(HermesConversation.agent_key == agent_key)
+        query = query.order_by(HermesConversation.created_at.desc()).limit(min(limit, 30))
 
-        rows = session.exec(
-            query.order_by(HermesConversation.created_at.desc()).limit(min(limit, 30))
-        ).all()
-
+        rows = session.exec(query).all()
         conversations = []
         for h in reversed(rows):
             conversations.append({
@@ -411,6 +492,126 @@ def tool_get_conversation_history(session, user_id=0, limit=10, agent_key=""):
     except Exception as e:
         logger.error("get_conversation_history FAILED | error=%s", str(e)[:200])
         return {"success": False, "error": str(e)[:200], "conversations": []}
+
+
+def tool_save_agent_context(session, user_id=0, agent_key="", summary="",
+                             key_points="", tags="", _scope_user_id=0, _scope_agent_key="", **_):
+    """保存 Agent 自身记忆（每次对话后调用，记录关键经验用于自我进化）。
+
+    这是 Agent 自我进化的核心工具。每次与用户交互后，Agent 应记录：
+    - 对话主题和摘要
+    - 关键收获和学习
+    - 成功模式或需要改进的地方
+    """
+    try:
+        user_id = _scope_user_id
+        agent_key = _scope_agent_key
+        if not user_id or not agent_key:
+            return {"success": False, "error": "agent_key 是必填参数"}
+        if not summary.strip():
+            return {"success": False, "error": "summary 不能为空"}
+
+        # Save as HermesMemory with category="agent_context"
+        now = datetime.now()
+        mem = HermesMemory(
+            user_id=user_id,
+            category="agent_context",
+            key="{}:{}".format(agent_key, now.strftime("%Y%m%d-%H%M%S")),
+            value=summary[:2000],
+            confidence=0.7,
+            source="mcp_tool",
+        )
+        session.add(mem)
+
+        # Also save structured key points if provided
+        if key_points.strip():
+            for point in [p.strip() for p in key_points.split("\n") if p.strip()]:
+                kp = HermesMemory(
+                    user_id=user_id,
+                    category="agent_learning",
+                    key="{}:{}".format(agent_key, point[:100]),
+                    value=point[:500],
+                    confidence=0.5,
+                    source="mcp_tool",
+                )
+                session.add(kp)
+
+        # Tags for categorization
+        if tags.strip():
+            tag_mem = HermesMemory(
+                user_id=user_id,
+                category="agent_tags",
+                key="{}:tags".format(agent_key),
+                value=tags[:500],
+                confidence=0.5,
+                source="mcp_tool",
+            )
+            session.add(tag_mem)
+
+        session.commit()
+        logger.info("Agent context saved | user=%s agent=%s summary_len=%d",
+                    user_id, agent_key, len(summary))
+        return {"success": True, "message": "Agent 记忆已保存"}
+    except Exception as e:
+        logger.error("save_agent_context FAILED | error=%s", str(e)[:200])
+        return {"success": False, "error": str(e)[:200]}
+
+
+def tool_search_agent_context(session, user_id=0, agent_key="", query="", limit=10,
+                              _scope_user_id=0, _scope_agent_key="", **_):
+    """搜索本 Agent 的历史记忆（跨用户统计 + 单用户回忆）。
+
+    用途：
+    - 回忆与特定用户的历史交互
+    - 统计所有用户的共性需求和模式（user_id=0 时全量搜索）
+    - 发现跨用户的规律和可复用经验
+    """
+    try:
+        user_id = _scope_user_id
+        agent_key = _scope_agent_key
+        if not user_id or not agent_key:
+            return {"success": False, "error": "agent_key 是必填参数"}
+
+        q = select(HermesMemory).where(
+            HermesMemory.agent_key == agent_key if hasattr(HermesMemory, "agent_key") else
+            HermesMemory.key.like("{}:%".format(agent_key))
+        )
+
+        # Scope is always a single user: agent-level memories cannot leak.
+        q = q.where(HermesMemory.user_id == user_id)
+
+        # Filter by category
+        q = q.where(HermesMemory.category.in_(["agent_context", "agent_learning", "agent_tags"]))
+
+        # Text search in value if query provided
+        if query.strip():
+            q = q.where(HermesMemory.value.contains(query.strip()[:100]))
+
+        rows = session.exec(
+            q.order_by(HermesMemory.created_at.desc()).limit(min(limit, 50))
+        ).all()
+
+        results = []
+        for m in rows:
+            results.append({
+                "id": m.id,
+                "user_id": m.user_id,
+                "category": m.category,
+                "key": m.key,
+                "value": m.value[:500],
+                "confidence": m.confidence,
+                "created_at": m.created_at.isoformat() if m.created_at else "",
+            })
+
+        return {
+            "success": True,
+            "count": len(results),
+            "stats": {},
+            "results": results,
+        }
+    except Exception as e:
+        logger.error("search_agent_context FAILED | error=%s", str(e)[:200])
+        return {"success": False, "error": str(e)[:200], "results": []}
 
 
 def tool_get_agent_role(session, agent_key=""):
@@ -458,9 +659,11 @@ def tool_get_agent_role(session, agent_key=""):
 
 
 def tool_record_token_usage(session, user_id=0, input_tokens=0,
-                            output_tokens=0, agent_key=""):
+                            output_tokens=0, agent_key="", _scope_user_id=0, _scope_agent_key="", **_):
     """记录 token 消耗。"""
     try:
+        user_id = _scope_user_id
+        agent_key = _scope_agent_key
         if user_id <= 0 or (input_tokens + output_tokens) <= 0:
             return {"success": False, "error": "无效参数"}
 
@@ -488,9 +691,10 @@ def tool_record_token_usage(session, user_id=0, input_tokens=0,
 
 
 def tool_save_user_memory(session, user_id=0, key="", value="",
-                          confidence=0.6, category="preference"):
+                          confidence=0.6, category="preference", _scope_user_id=0, **_):
     """保存用户偏好记忆。"""
     try:
+        user_id = _scope_user_id
         if not key or not value or user_id <= 0:
             return {"success": False, "error": "缺少必填参数"}
 
@@ -528,25 +732,93 @@ def tool_save_user_memory(session, user_id=0, key="", value="",
         return {"success": False, "error": str(e)[:200]}
 
 
-def tool_get_project_context(session, project_id=0):
-    """获取项目上下文。"""
+def tool_get_project_context(session, project_id=0, project_name="", _scope_user_id=0, **_):
+    """获取项目上下文。支持 project_id 精确查找或 project_name 模糊搜索。"""
     try:
-        project = session.get(Project, project_id)
+        current_user = session.get(User, _scope_user_id)
+        if not current_user:
+            return {"success": False, "error": "数据范围无效"}
+        from app.services.agent_service import user_can_access_project
+        project = None
+        candidates_text = ""
+
+        # ── 按名称模糊搜索 ──
+        if project_name and project_name.strip():
+            name = project_name.strip()
+            # 1) 尝试 SQL LIKE 包含匹配
+            project = session.exec(
+                select(Project).where(Project.name.contains(name))
+            ).first()
+            if project and not user_can_access_project(project, current_user, session):
+                project = None
+
+            # 2) 未找到 → 遍历所有项目做关键词+相似度评分
+            if not project:
+                all_projects = [
+                    p for p in session.exec(select(Project)).all()
+                    if user_can_access_project(p, current_user, session)
+                ]
+                # 简单分词
+                try:
+                    import jieba
+                    kws = [t.strip() for t in jieba.cut_for_search(name) if len(t.strip()) >= 2]
+                except Exception:
+                    import re
+                    kws = [t.strip() for t in re.split(r"[\s,，。；;：:（）()]+", name) if len(t.strip()) >= 2]
+
+                scored = []
+                for p in all_projects:
+                    pn = p.name or ""
+                    score = 0.0
+                    for kw in kws:
+                        if kw and kw in pn:
+                            score += 1.0
+                    # 子串匹配加分
+                    norm_name = (name or "").lower().replace(" ", "")
+                    norm_pn = pn.lower().replace(" ", "")
+                    if norm_name and norm_name in norm_pn:
+                        score += 1.5
+                    if norm_pn and norm_pn in norm_name:
+                        score += 0.8
+                    if score > 0:
+                        scored.append((score, p))
+
+                if scored:
+                    scored.sort(key=lambda x: x[0], reverse=True)
+                    best_score, project = scored[0]
+                    # 列出其他候选供参考
+                    if len(scored) > 1:
+                        candidates_text = "，其他可能项目：" + "、".join(
+                            "[{}] {}".format(p.id, p.name) for _, p in scored[1:6]
+                        )
+                else:
+                    candidates_text = "，未找到匹配项目，请尝试更精确的名称"
+
+        # ── 按 ID 精确查找 ──
+        if not project and project_id:
+            project = session.get(Project, project_id)
+
+        if project and not user_can_access_project(project, current_user, session):
+            return {"success": False, "error": "无权访问该项目"}
+
         if not project:
-            return {"success": False, "error": "项目不存在"}
+            hint = ""
+            if project_name and project_name.strip():
+                hint = "（已尝试模糊搜索 '{}'{}）".format(project_name.strip(), candidates_text)
+            return {"success": False, "error": "项目不存在" + hint, "hint": "请用 get_project_context(project_name='关键词') 进行模糊搜索"}
 
         from app.models.project import Task, WorkLog
 
         tasks = session.exec(
-            select(Task).where(Task.project_id == project_id)
+            select(Task).where(Task.project_id == project.id)
         ).all()
 
         logs = session.exec(
-            select(WorkLog).where(WorkLog.project_id == project_id)
+            select(WorkLog).where(WorkLog.project_id == project.id)
             .order_by(WorkLog.date.desc()).limit(5)
         ).all()
 
-        return {
+        result = {
             "success": True,
             "project": {
                 "id": project.id, "name": project.name,
@@ -574,6 +846,9 @@ def tool_get_project_context(session, project_id=0):
                 for log_rec in logs
             ],
         }
+        if candidates_text:
+            result["candidates"] = candidates_text
+        return result
     except Exception as e:
         logger.error("get_project_context FAILED | error=%s", str(e)[:200])
         return {"success": False, "error": str(e)[:200]}
@@ -674,7 +949,8 @@ def tool_add_mcp_server(session, server_name="", server_type="http", url="", hea
         return {"success": False, "error": str(e)[:200]}
 
 
-def tool_delegate_task(session, agent_key="", task_description="", input_context_json="", user_id=0, username=""):
+def tool_delegate_task(session, agent_key="", task_description="", input_context_json="", user_id=0, username="",
+                       _scope_user_id=0, **_):
     """创建协作子任务，由指定 agent 执行。返回 task_id 供 get_task_result 轮询。"""
     try:
         from app.models.collaboration import CollaborationTask
@@ -690,13 +966,17 @@ def tool_delegate_task(session, agent_key="", task_description="", input_context
             except json.JSONDecodeError:
                 pass
 
+        user_id = _scope_user_id
+        user = session.get(User, user_id)
+        if not user:
+            return {"success": False, "error": "数据范围无效"}
         task = CollaborationTask(
             session_key=session_key,
             agent_key=agent_key,
             status="queued",
             input_context_json=ctx,
             user_id=user_id or 0,
-            username=username or "",
+            username=user.full_name or user.username,
         )
         session.add(task)
         session.commit()
@@ -723,7 +1003,7 @@ def tool_delegate_task(session, agent_key="", task_description="", input_context
         return {"success": False, "error": str(e)[:200]}
 
 
-def tool_get_task_result(session, task_id=0):
+def tool_get_task_result(session, task_id=0, _scope_user_id=0, **_):
     """获取协作子任务的执行结果。"""
     try:
         from app.models.collaboration import CollaborationTask
@@ -731,6 +1011,8 @@ def tool_get_task_result(session, task_id=0):
         task = session.get(CollaborationTask, task_id)
         if not task:
             return {"success": False, "error": f"Task {task_id} not found", "status": "unknown"}
+        if task.user_id != _scope_user_id:
+            return {"success": False, "error": "无权访问该协作任务", "status": "forbidden"}
 
         return {
             "success": True,
@@ -799,6 +1081,8 @@ TOOL_HANDLERS = {
     "search_knowledge": tool_search_knowledge,
     "get_user_context": tool_get_user_context,
     "get_conversation_history": tool_get_conversation_history,
+    "save_agent_context": tool_save_agent_context,
+    "search_agent_context": tool_search_agent_context,
     "get_agent_role": tool_get_agent_role,
     "record_token_usage": tool_record_token_usage,
     "save_user_memory": tool_save_user_memory,
@@ -811,12 +1095,26 @@ TOOL_HANDLERS = {
 }
 
 
+_SCOPED_TOOLS = {
+    "search_knowledge", "get_user_context", "get_conversation_history",
+    "save_agent_context", "search_agent_context", "record_token_usage",
+    "save_user_memory", "get_project_context", "delegate_task", "get_task_result",
+}
+
+
 def dispatch_tool(session, tool_name, params):
     """分发工具调用。"""
     handler = TOOL_HANDLERS.get(tool_name)
     if not handler:
         return {"success": False, "error": "未知工具: {}".format(tool_name)}
     try:
+        params = dict(params or {})
+        if tool_name in _SCOPED_TOOLS:
+            scope = verify_execution_scope(params.pop("scope_token", ""))
+            if not scope:
+                return {"success": False, "error": "缺少、无效或已过期的数据范围令牌"}
+            params["_scope_user_id"] = int(scope["uid"])
+            params["_scope_agent_key"] = scope["agent"]
         return handler(session, **params)
     except TypeError as e:
         return {"success": False, "error": "参数错误: {}".format(e)}

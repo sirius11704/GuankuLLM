@@ -2,11 +2,12 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Table, Card, Button, Modal, Form, Input, InputNumber, Select, Tag,
   Space, Typography, message, Popconfirm, Drawer, List, Alert, Badge,
+  AutoComplete,
 } from 'antd';
 import {
   UserOutlined, PlusOutlined, DeleteOutlined, EditOutlined,
   TrophyOutlined, TeamOutlined, ReloadOutlined, WarningOutlined,
-  SyncOutlined,
+  SyncOutlined, LinkOutlined,
 } from '@ant-design/icons';
 import client from '../api/client';
 import type { PersonnelItem, AchievementItem, Project } from '../types';
@@ -35,6 +36,7 @@ const PersonnelManagement: React.FC = () => {
   const [personStats, setPersonStats] = useState<Record<number, number>>({});
   const [consistency, setConsistency] = useState<{total_projects: number; mismatched_count: number; mismatched: any[]} | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [feishuUnbound, setFeishuUnbound] = useState<{id: number; feishu_union_id: string; feishu_name: string}[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -52,8 +54,13 @@ const PersonnelManagement: React.FC = () => {
     setLoading(false);
   }, []);
 
-  useEffect(() => { load(); checkConsistency(); }, [load]);
+  useEffect(() => { load(); checkConsistency(); fetchFeishuUnbound(); }, [load]);
   useEffect(() => { client.get<Project[]>('/projects').then(r => setProjects(r.data || [])).catch(() => {}); }, []);
+
+  const fetchFeishuUnbound = async () => {
+    try { const r = await client.get('/feishu/users/unbound'); setFeishuUnbound(r.data?.data || []); }
+    catch { /* ignore */ }
+  };
 
   const checkConsistency = async () => {
     try { const r = await client.get('/personnel/consistency-check'); setConsistency(r.data); }
@@ -192,8 +199,20 @@ const PersonnelManagement: React.FC = () => {
           <Form.Item name="titles" label="职称（多填用顿号/逗号分隔）"><Input placeholder="高级工程师、注册结构工程师" /></Form.Item>
           <Form.Item name="qualifications" label="执业资格（多填用顿号/逗号分隔）"><Input placeholder="一级建造师、监理工程师" /></Form.Item>
           <Form.Item name="department" label="所属部门"><Input placeholder="工程咨询部" /></Form.Item>
-          <Form.Item name="feishu_union_id" label="飞书 Union ID" tooltip="用于绑定飞书用户，在飞书通道Tab中查看">
-            <Input placeholder="飞书用户Union ID（可选）" style={{ maxWidth: 400 }} />
+          <Form.Item name="feishu_union_id" label="飞书绑定" tooltip="选择飞书用户进行绑定。绑定后该人员的消息将通过对应飞书账号识别。">
+            <AutoComplete
+              placeholder="选择飞书用户或手动输入 Union ID"
+              style={{ maxWidth: 500 }}
+              allowClear
+              options={feishuUnbound.map(f => ({
+                value: f.feishu_union_id,
+                label: `${f.feishu_name} (${f.feishu_union_id.slice(-12)})`,
+              }))}
+              filterOption={(inputValue, option) =>
+                (option?.value || '').toLowerCase().includes(inputValue.toLowerCase()) ||
+                (option?.label || '').toLowerCase().includes(inputValue.toLowerCase())
+              }
+            />
           </Form.Item>
           <Form.Item name="agent_key" label="智能体绑定"><Select placeholder="选择对接Agent" allowClear>
             {AGENT_OPTIONS.map(a => <Select.Option key={a.key} value={a.key}>{a.name}</Select.Option>)}</Select></Form.Item>

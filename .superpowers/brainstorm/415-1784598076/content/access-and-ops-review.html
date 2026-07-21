@@ -1,0 +1,42 @@
+<h2>第一轮设计核查：访问范围与运行监控</h2>
+<p class="subtitle">这是根据现有代码梳理出的目标状态。红色标记为当前实现存在的风险或缺口。</p>
+
+<div class="section">
+  <div class="mockup">
+    <div class="mockup-header">飞书身份解析与数据范围（目标）</div>
+    <div class="mockup-body">
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;text-align:center">
+        <div class="placeholder"><b>飞书 union_id</b><br>每个飞书账号唯一</div>
+        <div class="placeholder"><b>系统用户</b><br>一对一绑定 + 真实姓名</div>
+        <div class="placeholder"><b>访问范围</b><br>由角色和项目成员关系计算</div>
+      </div>
+      <div style="text-align:center;font-size:28px;margin:10px">↓</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="placeholder" style="border-color:#35b26f"><b>全员共享</b><br>知识库 / 经批准沉淀的自进化知识</div>
+        <div class="placeholder" style="border-color:#d04c4c"><b>项目受限</b><br>只能检索本人项目；查询、工具调用、上下文均强制同一范围</div>
+      </div>
+      <p style="margin:12px 0 0;color:#c53c3c">现状：项目访问主要由“项目经理 + 已分配任务”推断，未以“项目-人员分工”作为唯一权威来源；领导角色尚不存在。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <div class="mockup">
+    <div class="mockup-header">管理员运行驾驶舱（建议布局）</div>
+    <div class="mockup-body">
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:9px">
+        <div class="placeholder"><b>系统健康</b><br>飞书连接 / 队列 / Hermes</div>
+        <div class="placeholder"><b>进行中任务</b><br>数量 · 最长耗时 · 超时数</div>
+        <div class="placeholder"><b>近 24h 调用</b><br>总量 · 成功率 · 平均时延</div>
+        <div class="placeholder"><b>需处理告警</b><br>按严重度和持续时间排序</div>
+      </div>
+      <div style="display:grid;grid-template-columns:3fr 2fr;gap:12px;margin-top:12px">
+        <div class="placeholder"><b>实时调用流</b><br>真实姓名 · 飞书账号 · Agent · 请求摘要 · 状态 · 耗时 · 关联任务号</div>
+        <div class="placeholder"><b>异常与卡顿</b><br>任务名 · 调用人 · 已运行时长 · 阶段 · 最近心跳 · 处置入口</div>
+      </div>
+      <p style="margin:12px 0 0;color:#c53c3c">现状：Dashboard 含大量演示数据；Hermes 任务跟踪采用单个 running 槽位，无法可靠呈现并发调用、队列或历史状态。</p>
+    </div>
+  </div>
+</div>
+
+<p class="subtitle">请查看 <a href="http://localhost:59779">视觉辅助页面</a>；这一页用于确认方向，不要求选择外观。</p>

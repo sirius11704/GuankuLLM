@@ -19,7 +19,7 @@ router = APIRouter(tags=["feishu"])
 
 
 @router.get("/bots")
-def list_bots(db: Session = Depends(get_session)):
+def list_bots(db: Session = Depends(get_session), _admin: User = Depends(get_current_admin_user)):
     """List all Feishu bot configs with connection status."""
     bots = db.exec(
         select(FeishuBotConfig).order_by(FeishuBotConfig.id)
@@ -105,8 +105,8 @@ def delete_bot(bot_id: int, db: Session = Depends(get_session),
 
 
 @router.get("/users")
-def list_bindings(db: Session = Depends(get_session)):
-    """List Feishu user bindings."""
+def list_bindings(db: Session = Depends(get_session), _admin: User = Depends(get_current_admin_user)):
+    """List Feishu user bindings (read-only status display)."""
     bindings = db.exec(
         select(FeishuUserBinding).order_by(FeishuUserBinding.created_at.desc())
     ).all()
@@ -122,6 +122,23 @@ def list_bindings(db: Session = Depends(get_session)):
             "is_active": b.is_active,
             "created_at": b.created_at.isoformat() if b.created_at else "",
         })
+    return {"success": True, "data": result}
+
+
+@router.get("/users/unbound")
+def list_unbound_users(db: Session = Depends(get_session), _admin: User = Depends(get_current_admin_user)):
+    """List unbound Feishu users — used by personnel binding dropdown."""
+    bindings = db.exec(
+        select(FeishuUserBinding)
+        .where(FeishuUserBinding.system_user_id == None)
+        .order_by(FeishuUserBinding.created_at.desc())
+    ).all()
+    result = [{
+        "id": b.id,
+        "feishu_union_id": b.feishu_union_id,
+        "feishu_name": b.feishu_name,
+        "created_at": b.created_at.isoformat() if b.created_at else "",
+    } for b in bindings]
     return {"success": True, "data": result}
 
 
@@ -141,6 +158,18 @@ def bind_user(binding_id: int, body: dict, db: Session = Depends(get_session),
     if not user:
         raise HTTPException(404, "System user not found")
 
+    existing_for_user = db.exec(
+        select(FeishuUserBinding).where(
+            FeishuUserBinding.system_user_id == system_user_id,
+            FeishuUserBinding.is_active == True,
+            FeishuUserBinding.id != binding_id,
+        )
+    ).first()
+    if existing_for_user:
+        raise HTTPException(409, "该系统用户已绑定其他飞书账号；请先解绑后再绑定")
+    if binding.system_user_id and binding.system_user_id != system_user_id:
+        raise HTTPException(409, "该飞书账号已绑定其他系统用户；请先解绑后再绑定")
+
     binding.system_user_id = system_user_id
     binding.updated_at = datetime.now()
     db.add(binding)
@@ -151,8 +180,25 @@ def bind_user(binding_id: int, body: dict, db: Session = Depends(get_session),
     return {"success": True}
 
 
+@router.delete("/users/{binding_id}/unbind")
+def unbind_user(binding_id: int, db: Session = Depends(get_session),
+                _admin: User = Depends(get_current_admin_user)):
+    """Unbind a Feishu user from its system user."""
+    binding = db.get(FeishuUserBinding, binding_id)
+    if not binding:
+        raise HTTPException(404, "Binding not found")
+
+    binding.system_user_id = None
+    binding.updated_at = datetime.now()
+    db.add(binding)
+    db.commit()
+
+    logger.info("Feishu user unbound | union=%s", binding.feishu_union_id[-8:])
+    return {"success": True}
+
+
 @router.get("/status")
-def feishu_status(db: Session = Depends(get_session)):
+def feishu_status(db: Session = Depends(get_session), _admin: User = Depends(get_current_admin_user)):
     """Get Feishu channel health + per-agent context stats."""
     bots = db.exec(
         select(FeishuBotConfig).where(FeishuBotConfig.is_enabled == True)
@@ -206,7 +252,7 @@ def feishu_status(db: Session = Depends(get_session)):
 
 
 @router.get("/agent-stats")
-def agent_detail(db: Session = Depends(get_session)):
+def agent_detail(db: Session = Depends(get_session), _admin: User = Depends(get_current_admin_user)):
     """Get recent Feishu conversation history."""
     from app.models.hermes_memory import HermesConversation
     recent = db.exec(

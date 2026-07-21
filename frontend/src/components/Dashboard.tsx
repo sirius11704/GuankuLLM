@@ -830,7 +830,7 @@ const Dashboard: React.FC = () => {
           <KpiCard icon={<RobotOutlined />} label="智能体" value={`${agentsOnline}在线`} sub={`总配置${totalAgents}个实例`} color="#7c3aed" />
         </Col>
         <Col xs={12} sm={8} md={4}>
-          <KpiCard icon={<ApiOutlined />} label="今日调用" value={String(todayCallCount)} sub="API 请求" color="#06b6d4" />
+          <KpiCard icon={<ApiOutlined />} label="今日调用" value={useMock ? '8372' : String(todayCallCount)} sub="API 请求" color="#06b6d4" />
         </Col>
         <Col xs={12} sm={8} md={4}>
           <KpiCard icon={<CheckCircleOutlined />} label="项目完成率" value={`${completionRate}%`} sub={`${statusCounts.completed}/${projectCount}个竣工`} color="#10b981" percent={completionRate} />

@@ -5,14 +5,15 @@
 1. 系统只传递用户身份标识 + 用户消息给 Hermes
 2. Hermes 通过 MCP 工具自主获取 KB、用户上下文、历史、Agent 角色
 3. 系统职责：token 记录、对话保存、文件自动保存、管理指令处理
-
-这是架构修复的核心：让 Hermes 真正成为大脑。
 """
 import json as _json
 import logging
 import re
 import threading
+import time as _time
+import uuid as _uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from sqlmodel import Session, select
@@ -23,10 +24,143 @@ from app.models.hermes_persona import HermesPersona
 from app.models.hermes_memory import HermesMemory, HermesConversation
 from app.services.hermes_client import get_hermes_client
 from app.services.lobster_client import AGENT_MAP
+from app.services.ppt_preview_delivery import finalize_ppt_delivery
+from app.core.hermes_scope import issue_execution_scope
 
 logger = logging.getLogger("unified.hermes")
 
 _hermes = get_hermes_client()
+
+# ── 长任务注册表 —— 超时不杀进程，后台等待 ──
+_LONG_TASKS: dict = {}           # task_id → {result, popen, start_time, agent_key, user_tag, ...}
+_LONG_TASKS_LOCK = threading.Lock()
+_COMPLETION_CALLBACKS: dict = {}  # task_id → callable(task_id, reply_text)
+
+
+def _generate_task_id() -> str:
+    return _uuid.uuid4().hex[:8]
+
+
+def register_completion_callback(task_id: str, callback) -> None:
+    """注册长任务完成回调。任务完成后自动调用 callback(task_id, result_text)。"""
+    _COMPLETION_CALLBACKS[task_id] = callback
+
+
+def start_completion_poller(task_id: str) -> None:
+    """后台轮询线程 — 等待长任务完成并触发回调。
+
+    完成 → 回调 deliver result
+    超时(600s) → 回调 deliver timeout notice to user
+    """
+    def _poll():
+        max_wait = 600  # 最多等 10 分钟
+        interval = 5
+        waited = 0
+        while waited < max_wait:
+            _time.sleep(interval)
+            waited += interval
+            with _LONG_TASKS_LOCK:
+                task = _LONG_TASKS.get(task_id)
+            if not task:
+                return  # 任务已被清理
+            if task.get("status") == "done":
+                cb = _COMPLETION_CALLBACKS.pop(task_id, None)
+                if cb:
+                    try:
+                        cb(task_id, task["reply"])
+                    except Exception as e:
+                        logger.error("Long task callback failed: %s", str(e)[:200])
+                # 清理
+                with _LONG_TASKS_LOCK:
+                    _LONG_TASKS.pop(task_id, None)
+                return
+        # ── 超时 → 触发回调通知用户 ──
+        logger.warning("Long task %s timed out after %ds — triggering notification", task_id, max_wait)
+        cb = _COMPLETION_CALLBACKS.pop(task_id, None)
+        if cb:
+            try:
+                timeout_msg = (
+                    "任务处理超时（超过10分钟），已被系统自动终止。\n\n"
+                    "可能原因：\n"
+                    "1. 请求内容过长或过于复杂\n"
+                    "2. 依赖的外部服务（知识库/DeepSeek API）响应慢\n"
+                    "3. 文件过大导致处理超时\n\n"
+                    "建议：简化请求后重试，或联系管理员调整超时限制。"
+                )
+                cb(task_id, timeout_msg)
+            except Exception as e:
+                logger.error("Long task timeout callback failed: %s", str(e)[:200])
+        # 清理
+        with _LONG_TASKS_LOCK:
+            _LONG_TASKS.pop(task_id, None)
+
+    threading.Thread(target=_poll, daemon=True).start()
+
+
+def check_long_task(task_id: str) -> dict:
+    """查询长任务状态。供进度查询使用。"""
+    with _LONG_TASKS_LOCK:
+        task = _LONG_TASKS.get(task_id)
+    if not task:
+        return {"status": "not_found", "reply": ""}
+    status = task.get("status", "running")
+    elapsed = _time.time() - task.get("start_time", _time.time())
+    return {
+        "status": status,
+        "reply": task.get("reply", ""),
+        "elapsed_sec": int(elapsed),
+    }
+
+
+def _register_long_task(result, session, user, agent_key, channel, full_prompt, feishu_user_tag="", ppt_expected_index=None) -> str:
+    """注册长任务：超时不断进程，后台线程通过 output_queue 等待结果。返回 placeholder 回复。"""
+    task_id = _generate_task_id()
+    start = _time.time()
+
+    with _LONG_TASKS_LOCK:
+        _LONG_TASKS[task_id] = {
+            "status": "running",
+            "reply": "",
+            "start_time": start,
+            "agent_key": agent_key,
+            "user_tag": feishu_user_tag,
+            "user_id": user.id,
+        }
+
+    # 后台线程：等待 output_queue（call_extended 的 daemon 收集线程已经在收集了）
+    output_q = getattr(result, "_output_queue", None)
+
+    def _wait_and_finish():
+        reply = ""
+        try:
+            # 从 queue 等待收集线程的结果（最多 10 分钟）
+            status, stdout_s, stderr_s, rc = output_q.get(timeout=600)
+            if stdout_s:
+                reply = stdout_s.strip() if isinstance(stdout_s, str) else stdout_s.decode("utf-8", errors="replace").strip()
+            logger.info("Long task COLLECTED | task=%s status=%s rc=%s reply_len=%d",
+                        task_id, status, rc, len(reply))
+        except Exception as e:
+            logger.error("Long task QUEUE ERROR | task=%s err=%s", task_id, str(e)[:200])
+            reply = "任务处理异常：" + str(e)[:200]
+
+        if ppt_expected_index is not None:
+            reply = finalize_ppt_delivery(reply, expected_index=ppt_expected_index)
+
+        # Token 记录
+        _safe_record_token(session, user, full_prompt, reply, agent_key, feishu_user_tag)
+        # 保存对话
+        if channel != "feishu":
+            _save_conversation(user.id, user.username, channel, agent_key, full_prompt, reply)
+        with _LONG_TASKS_LOCK:
+            if task_id in _LONG_TASKS:
+                _LONG_TASKS[task_id]["status"] = "done"
+                _LONG_TASKS[task_id]["reply"] = reply
+
+    threading.Thread(target=_wait_and_finish, daemon=True).start()
+
+    logger.info("Long task REGISTERED | task=%s agent=%s user=%s", task_id, agent_key, user.username)
+    elapsed = int(_time.time() - start)
+    return "⏳ 任务仍在处理中（已运行约{}秒），Hermes 正在后台继续工作，请勿中断。\n完成后结果将自动发送给您。\n随时输入「查看进度」查询状态。\n[任务ID: {}]".format(elapsed, task_id)
 
 
 def _build_orchestrator_prompt(user: "User") -> str:
@@ -87,12 +221,18 @@ MAX_MEMORIES = 5
 
 # ── 精简操作规则 ──
 COMPACT_RULES = (
-    "【规则】"
+    "【规则——严格遵守】"
     "1.查询/询问→直接如实回答；"
     "2.创建/删除/修改→需用户明确确认；"
     "3.不确定→先问清楚再操作，勿猜测；"
     "4.回复简洁、中文、优先引用知识库给出专业建议；"
-    "5.生成文档/海报/报告等文件时，必须写入文件并用 FILE_WRITTEN: 标注路径，不要只在回复中写内容。"
+    "5.生成文档/海报/报告等文件时，必须写入文件并用 FILE_WRITTEN: 标注路径；"
+    "6.【上下文铁律】你就是你，只用自己的对话历史。"
+    "上下文中不包含其他 Agent 的消息——你看不到它们，也不应该假设它们存在。"
+    "7.【文件铁律】修改文件时，只能打开用户直接发给你的文件。"
+    "禁止读取其他 Agent 生成的文件，禁止使用上下文中任何 FILE_WRITTEN 路径作为输入。"
+    "如果用户让你修改文件，只处理：1)用户刚发的消息中提到的文件名 2)「最近收到的文件」中用户刚上传的那个。"
+    "你只负责自己的职责范围，不属于你的任务直接引导用户找对应 Agent。"
 )
 
 # ── Agent 名录（供构建 SELF_IDENTITY 和转接参考）──
@@ -119,17 +259,24 @@ ROUTE_RULES = (
 
 
 def _build_self_identity(agent_key: str) -> str:
-    """构建 Agent 自我身份认知提示。告诉 Agent 它是谁，职责是什么。"""
+    """构建 Agent 自我身份认知提示。严格隔离，严禁代答。"""
     info = AGENT_ROSTER_MAP.get(agent_key)
     if not info:
         return ""
     name, desc = info
     return (
-        "【你的身份】"
-        "你就是【{}】，agent_key='{}'。"
-        "你的职责：{}。"
-        "收到任务时，先看是否属于上述职责——属于则直接执行，不要转接！"
-        "只有明确不属于你的任务才转接给他人。".format(name, agent_key, desc)
+        "【你的身份 — 严格限定】\n"
+        "你就是【{}】，agent_key='{}'。\n"
+        "唯一职责：{}。\n"
+        "关键规则：\n"
+        "1. 只执行职责范围内的任务。不属于你的任务 → 回复 "
+        "'抱歉，这类工作由【XX】专门负责，请在飞书中联系它。' 禁止代答！\n"
+        "2. 上下文以当前飞书聊天窗口记录为准。不要引用你记忆里不存在的内容。\n"
+        "3. 其他 Bot 的发言已被系统过滤，你只看得到你自己的历史消息和用户消息。\n"
+        "4.【文件隔离】修改文件时，只能打开用户通过飞书直接发给你的文件。\n"
+        "   不要读取或处理其他 Agent 生成的文件，即使路径出现在上下文中也不行。\n"
+        "   用户发给你的文件在「最近收到的文件」段中，且文件名会出现在用户消息中。"
+        .format(name, agent_key, desc)
     )
 
 
@@ -153,18 +300,112 @@ def _build_handoff_and_roster(agent_key: str) -> tuple:
     return handoff, "\n".join(roster_lines)
 
 # ── MCP 提示 —— 引导 Hermes 使用 MCP 工具 ──
-MCP_HINT = (
-    "【重要——先查资料再回答】"
-    "你可以通过 MCP 工具查询系统资源："
-    "get_user_context(了解用户)→search_knowledge(查知识库)→get_conversation_history(看历史)。"
-    "遇到专业问题先搜索知识库再回答，不要凭记忆猜测。\n"
-    "【生成文件规范】"
-    "当你需要输出文档(.docx/.pdf/.xlsx/.pptx)或海报(.html)时：\n"
-    "1. 使用 python-docx/openpyxl/python-pptx 将内容写入文件\n"
-    "2. 写入完成后在回复末尾标注：FILE_WRITTEN: /var/www/GuankuLLM/backend/output/filename.ext\n"
-    "3. 系统会自动通过飞书发送文件给用户并存到「我的文件」\n"
-    "禁止把文档内容直接粘贴在回复中——必须生成文件！"
+MCP_HINT_CONTENT = (
+    "【文件生成】PPT 用 ppt_helper：PPTBuilder/ChartHelper/Theme。\n"
+    "所有文件保存到 /var/www/GuankuLLM/backend/output/filename.ext。\n"
+    "回复末尾：FILE_WRITTEN: 路径。禁止告诉用户路径。\n\n"
+    "【文件隔离铁律】只打开用户通过飞书直接发给你的文件！\n"
+    "「最近收到的文件」段中列出的是用户刚上传的文件——只有这些你才能打开。\n"
+    "禁止打开其他 Agent 生成的文件（即使路径出现在上下文中）。\n"
+    "禁止使用任何 FILE_WRITTEN 标注的路径作为修改输入——那是别人的产出。\n\n"
+    "【上下文】飞书聊天中「我」的行是你的历史。先查知识库再回答。\n"
+    "不要调用 get_conversation_history MCP 工具。"
 )
+
+MCP_HINT_SECRETARY = (
+    "【PPT 生成 — 只能用 dashi-ppt 技能！禁止写 Python！】\n"
+    "\n"
+    "🚫 绝对禁止：\n"
+    "   - 禁止 from ppt_helper import ...（该文件已移除，import 会报错）\n"
+    "   - 禁止 import pptx / from pptx import ...（不要手写 python-pptx 代码）\n"
+    "   - 禁止用 Python 脚本生成 PPT\n"
+    "   - 你唯一的 PPT 生成方式就是调用 dashi-ppt 技能\n"
+    "\n"
+    "✅ dashi-ppt 技能使用方法：\n"
+    "  技能根目录: /root/.hermes/skills/dashi-ppt/ (= <skill-root>)\n"
+    "  生成器: <skill-root>/project/\n"
+    "  先用 Read 工具读取 <skill-root>/SKILL.md 了解完整规则\n"
+    "  所有操作通过 terminal 工具执行 npm 命令\n"
+    "\n"
+    "=== ⚠️ 交互铁律：必须两轮！禁止一轮完成！===\n"
+    "当用户要求生成新 PPT 时，你必须在当前回复中只做一件事：\n"
+    "  列出 12 套主题让用户选择。\n"
+    "  等用户回复选择后，才在下一轮开始生成。\n"
+    "  禁止不等回复就直接生成！\n"
+    "\n"
+    "=== 第一轮回复：主题选择 ===\n"
+    "1. 发送图片（Markdown 语法）：\n"
+    "   ![主题风格预览](/root/.hermes/skills/dashi-ppt/assets/skill/theme-style-grid.png)\n"
+    "2. 文字列出 12 套主题（含适用场景）：\n"
+    "   theme01 轻拟态风 — 产品介绍/企业汇报 | 创业团队/产品经理\n"
+    "   theme02 炫光紫绿风 — 科技发布会/AI/自动驾驶 | 科技公司创始人\n"
+    "   theme03 深浅代码风 — 技术方案/开发者大会 | 工程师/技术管理者\n"
+    "   theme04 玻璃糖果风 — 年轻化品牌/消费产品 | 品牌团队/设计师\n"
+    "   theme05 色谱图表风 — 数据报告/市场分析 | 数据分析师/咨询顾问\n"
+    "   theme06 深色图谱风 — 高密度数据展示/战略分析 | 战略团队/投资人\n"
+    "   theme07 冷白调研风 — 调研报告/白皮书 | 研究机构/咨询团队\n"
+    "   theme08 黑金实验风 — 高端发布/品牌提案 | 高端品牌/创意总监\n"
+    "   theme09 深蓝杂志风 — 品牌故事/人物访谈 | 公关团队/媒体编辑\n"
+    "   theme10 金色指数风 — 金融数据/投资报告 | 投资机构/金融分析师\n"
+    "   theme11 高能增长风 — 增长复盘/商业计划 | 创业者/增长团队\n"
+    "   theme12 声波霓虹风 — 音乐娱乐/潮流活动 | 娱乐品牌/活动策划\n"
+    "3. 提问：请选择主题（theme01~theme12），需要图片/视频素材吗？\n"
+    "4. 例外：用户说\"你来定\"/\"不用问\"时，选 theme05 直接进入第二轮。\n"
+    "\n"
+    "=== 第二轮：执行生成（收到用户选择后）===\n"
+    "用 terminal 工具依次执行：\n"
+    "1. npm --prefix /root/.hermes/skills/dashi-ppt/project run layout:query -- --theme <t> --role cover --limit 5\n"
+    "2. npm --prefix /root/.hermes/skills/dashi-ppt/project run layout:query -- --theme <t> --role content --limit 8\n"
+    "3. 编写 goal.json → npm run props:safe -- --goal goal.json --write\n"
+    "4. npm run render:goal -- goal.json output/<name>/ppt/index.html\n"
+    "5. 发布独立临时预览（禁止启动/杀死 5200 端口）：python /var/www/GuankuLLM/backend/app/services/ppt_preview_manager.py publish --source output/<name>/ppt\n"
+    "6. 从命令输出读取 PREVIEW_URL，并回复用户完整链接：**https://guankullm.top<PREVIEW_URL>**。\n"
+    "   每次生成必须重新发布；链接为独立随机地址，30 分钟后自动失效，用户可在线编辑后导出 PPTX。\n"
+    "【交付闸门（不可跳过）】只有 terminal 已成功输出 PREVIEW_URL 时，才能说“PPT 已完成”或给出预览链接。\n"
+    "严禁回复 http://127.0.0.1、任何 :5200 地址、固定 https://guankullm.top/ppt/ 地址或未带随机令牌的 /ppt/ 地址。\n"
+    "若发布命令失败，必须明确报告发布失败及错误，禁止伪造或复用任何旧链接。\n"
+    "7. 需要 PPTX 文件：npm run export:pptx -- output/<name>/ppt /var/www/GuankuLLM/backend/<文件名>.pptx\n"
+    "   将生成的 .pptx 文件路径告知用户下载。\n"
+    "\n"
+    "⚠️ 再次强调：不要写 Python 代码生成 PPT！用 terminal 执行 npm 命令！\n"
+    "上下文：飞书聊天中'我'的是你的历史。"
+)
+
+# Replace the legacy two-round/link-based secretary hint above.  Keeping the
+# assignment here makes the effective runtime prompt unambiguous even for
+# deployments that still carry the historical text for audit purposes.
+MCP_HINT_SECRETARY = (
+    "【执行秘书 PPT 生成】使用 /root/.hermes/skills/dashi-ppt/ 和其 project 运行时。\n"
+    "收到 PPT 请求后，若用户尚未指定主题，必须先展示 theme01-theme12 主题菜单并等待用户选择，不得开始生成。\n"
+    "用户选定主题后才开始生成；若用户在首次请求中已明确指定主题，可直接生成。\n"
+    "必须使用本次系统指定的绝对 goal.json 与 index.html 路径。\n"
+    "先运行 goal:scaffold，填充 slides（禁止旧版 pages），再依次通过 props:safe、"
+    "validate:goal-spec、render:goal、validate:swiss、validate:goal-copy。\n"
+    "禁止启动预览服务器，禁止发布或回复任何链接、IP、端口，禁止询问是否导出 PPTX。\n"
+    "HTML 页面自带生成 PPT 功能；最终仅回复任务完成并用 FILE_WRITTEN 标注 index.html。\n"
+)
+
+PPT_THEME_CHOICE_RULES = (
+    "\n\n【PPT 第一阶段：仅选择主题——最高优先级】\n"
+    "用户尚未指定主题。本轮只能询问用户选择 theme01-theme12 中的一个主题，不得运行任何生成命令，不得创建 HTML。\n"
+    "请列出12个主题编号与名称，并询问是否需要图片/视频素材。等待用户回复后再制作。\n"
+)
+
+PPT_GENERATION_RULES = (
+    "\n\n【PPT 第二阶段：生成与交付——最高优先级】\n"
+    "1. 用户已经选定主题，立即按所选主题生成，不要再次询问主题或是否生成。\n"
+    "2. 禁止启动 preview:start，禁止回复任何 http/https 链接或 IP 地址。\n"
+    "3. 必须使用系统为本次请求指定的绝对 goal.json 和 index.html 路径，不得改到 output/ 相对目录。\n"
+    "4. 必须先执行 goal:scaffold 创建当前版本 goal schema，再填写 scaffold 产生的 slides；严禁使用旧版 pages 字段。\n"
+    "5. 完成 props:safe、validate:goal-spec、validate:swiss、validate:goal-copy，且每条命令退出码均为 0 后，回复只能是：任务已完成！以及 FILE_WRITTEN: <指定 index.html 绝对路径>。\n"
+    "6. 不要询问是否导出 PPTX；HTML 页面自身已有生成 PPT 功能。\n"
+)
+
+MCP_HINT_ORCHESTRATOR = (
+    "你是协调中枢/管理员。专注任务分解调度。先查知识库再回答。"
+)
+
+MCP_HINT = MCP_HINT_CONTENT
 
 # ── 管理员快捷指令 ──
 ADMIN_COMMANDS = {
@@ -228,7 +469,28 @@ def unified_hermes_chat(
     """
     # ── 1. 轻量系统提示（只传身份，不传 KB/历史/偏好） ──
     context_parts = []
+    ppt_intent = agent_key == "executive_secretary" and bool(
+        re.search(r"(?i)ppt|powerpoint|演示文稿|幻灯片", message)
+    )
+    theme_selected = bool(
+        re.search(r"(?i)theme\s*(?:0[1-9]|1[0-2])|主题\s*(?:0?[1-9]|1[0-2])", message)
+        or re.fullmatch(r"\s*(?:0?[1-9]|1[0-2])\s*", message)
+    )
+    delegated_theme = bool(re.search(r"都?你来定|你决定|不用问|直接开始|直接做", message))
+    ppt_history_context = bool(re.search(r"(?i)ppt|powerpoint|演示文稿|幻灯片|theme0[1-9]|theme1[0-2]", feishu_history[-8000:]))
+    ppt_request = ppt_intent or (
+        agent_key == "executive_secretary"
+        and ppt_history_context
+        and (theme_selected or delegated_theme)
+    )
+    ppt_generate_now = ppt_request and (theme_selected or delegated_theme)
+    ppt_expected_index = None
+    if ppt_generate_now:
+        request_id = _uuid.uuid4().hex[:12]
+        request_root = Path("/var/www/GuankuLLM/backend/output") / f"ppt_{user.id}_{request_id}"
+        ppt_expected_index = request_root / "ppt" / "index.html"
 
+    scope_token = issue_execution_scope(user.id, agent_key)
     identity = "【系统】用户ID={}, 名称={}, 角色={}, Agent={}, 渠道={}".format(
         user.id,
         user.full_name or user.username,
@@ -242,6 +504,35 @@ def unified_hermes_chat(
         identity += ", 项目ID={}".format(project_id)
     context_parts.append(identity)
 
+    # Project data is never delegated to the model as an unrestricted search.
+    # This is the authoritative accessible-project snapshot for this request.
+    try:
+        from app.models.project import Project
+        from app.services.agent_service import get_accessible_project_ids
+
+        permitted_ids = get_accessible_project_ids(user, session)
+        project_query = select(Project)
+        if permitted_ids is not None:
+            project_query = project_query.where(Project.id.in_(permitted_ids))
+        permitted_projects = session.exec(project_query).all()
+        project_lines = ["【本次请求的数据范围】"]
+        if permitted_projects:
+            project_lines.append("当前用户可访问的项目：" + "；".join(
+                "[{}] {}（{}）".format(p.id, p.name, p.status) for p in permitted_projects
+            ))
+            if len(permitted_projects) > 1:
+                project_lines.append("涉及项目资料、周报、日报、WBS、成本或风险时，用户未明确项目名称或 ID 前，必须先询问要处理哪一个项目。")
+        else:
+            project_lines.append("当前用户没有可访问项目；不得查询或引用任何项目资料。")
+        project_lines.append(
+            "调用 search_knowledge、get_user_context、get_project_context、记忆、对话或协作任务工具时，"
+            "必须携带 scope_token='{}'。该令牌限定为当前用户和当前 Agent，禁止替换用户 ID、Agent 或猜测其他项目。".format(scope_token)
+        )
+        context_parts.append("\n".join(project_lines))
+    except Exception:
+        logger.exception("Failed to build Hermes data scope | user=%s", user.id)
+        context_parts.append("【本次请求的数据范围】项目范围暂不可用；不得查询项目资料。")
+
     # Orchestrator 协作调度提示
     if agent_key == "orchestrator":
         context_parts.append(_build_orchestrator_prompt(user))
@@ -254,17 +545,39 @@ def unified_hermes_chat(
         context_parts.append(handoff)
         context_parts.append(roster)
 
-    # MCP 提示
+    # MCP 提示 — 按 Agent 类型分发
     if channel != "admin":
-        context_parts.append(MCP_HINT)
+        if agent_key == "executive_secretary":
+            context_parts.append(MCP_HINT_SECRETARY)
+            if ppt_request and not ppt_generate_now:
+                context_parts.append(PPT_THEME_CHOICE_RULES)
+            elif ppt_generate_now:
+                context_parts.append(PPT_GENERATION_RULES)
+            if ppt_expected_index is not None:
+                context_parts.append(
+                    "【本次 PPT 唯一输出路径——必须原样使用】\n"
+                    f"goal.json: {ppt_expected_index.parent.parent / 'goal.json'}\n"
+                    f"index.html: {ppt_expected_index}\n"
+                    f"最终 FILE_WRITTEN: {ppt_expected_index}"
+                )
+        elif agent_key == "orchestrator":
+            context_parts.append(MCP_HINT_ORCHESTRATOR)
+        else:
+            context_parts.append(MCP_HINT_CONTENT)
 
     # 附加系统提示
     if system_prompt_extra:
         context_parts.append("【附加指引】{}".format(system_prompt_extra))
 
-    # 飞书聊天历史
+    # 飞书聊天历史 — 这是 Agent 的【唯一上下文来源】
     if feishu_history:
-        context_parts.append("【对话历史（来自飞书聊天记录）】\n{}".format(feishu_history))
+        context_parts.append(
+            "【你的上下文——唯一的对话历史来源，必须以此为基准！】\n"
+            "以下是本飞书聊天窗口中你和用户的真实对话记录。\n"
+            "标注为'我'的是你之前的回复，标注为'用户'的是用户消息，\n"
+            "标注为'Bot[xxx]'的是其他 Agent 的消息（不是你的！禁止引用！）。\n\n"
+            + feishu_history
+        )
 
     # 操作规则
     if channel == "admin":
@@ -276,8 +589,21 @@ def unified_hermes_chat(
         context_parts.append(COMPACT_RULES)
 
     # ── 2. 组装 prompt ──
+    # 用户消息截断保护：防止超大消息撑爆上下文
+    MAX_MESSAGE_CHARS = 50000  # ~12.5K tokens，远在 DeepSeek 128K 限制内
+
     full_prompt = "\n".join(context_parts)
-    full_prompt += "\n\n【用户消息】\n{}".format(message)
+    if len(message) > MAX_MESSAGE_CHARS:
+        truncated = message[:MAX_MESSAGE_CHARS]
+        logger.warning(
+            "Message truncated | original=%d chars → %d chars | user=%s agent=%s",
+            len(message), MAX_MESSAGE_CHARS, user.username, agent_key,
+        )
+        full_prompt += "\n\n【用户消息（内容过长，已截断前{}字）】\n{}".format(
+            MAX_MESSAGE_CHARS, truncated)
+        full_prompt += "\n\n[系统提示：以上用户消息因过长已截断，请基于已有内容分析回复]"
+    else:
+        full_prompt += "\n\n【用户消息】\n{}".format(message)
 
     # ── 3. 调用 Hermes ──
     effective_timeout = timeout or 90
@@ -300,19 +626,20 @@ def unified_hermes_chat(
     if result.ok and result.stdout.strip():
         reply = result.stdout.strip()
     elif result.pending and result.popen_handle is not None:
-        logger.warning("Unified Hermes chat PENDING | user=%s", user.username)
-        try:
-            procout, _ = result.popen_handle.communicate(timeout=extended_to)
-        except Exception:
-            procout = None
-        if procout:
-            reply = procout.strip() if isinstance(procout, str) else procout.decode("utf-8", errors="replace").strip()
-        else:
-            reply = "单次思考超时，请简化问题后重试。"
+        # 长任务：注册到后台，返回 placeholder，不杀进程！
+        logger.warning("Unified Hermes chat PENDING | user=%s agent=%s", user.username, agent_key)
+        reply = _register_long_task(
+            result, session, user, agent_key, channel, full_prompt,
+            feishu_user_tag=feishu_user_tag,
+            ppt_expected_index=ppt_expected_index,
+        )
     elif result.error_type == "not_found":
         reply = "AI 引擎未启动，请联系管理员。"
     else:
         reply = "AI 引擎处理异常（{}），请稍后重试。".format(result.error_type or "未知错误")
+
+    if ppt_expected_index is not None and not result.pending:
+        reply = finalize_ppt_delivery(reply, expected_index=ppt_expected_index)
 
     logger.info("Unified Hermes chat DONE | user=%s reply_len=%d", user.username, len(reply))
 

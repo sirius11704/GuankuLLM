@@ -31,6 +31,31 @@ from app.services.feishu_report_engine import FeishuReportEngine
 logger = logging.getLogger("feishu.reports")
 router = APIRouter()
 
+# ── Cron 校验 ──
+_UNSUPPORTED_CRON_CHARS = frozenset("?LW#")
+
+
+def _validate_cron(expr: str) -> None:
+    """检查 cron 表达式是否合法。拒绝 FeishuReportEngine 不支持的 ?/L/W/# 字符。"""
+    parts = expr.strip().split()
+    if len(parts) != 5:
+        raise HTTPException(
+            status_code=400,
+            detail=f"cron 表达式必须包含 5 个字段，当前 {len(parts)} 个。示例: '0 9 * * *'（每天9点）",
+        )
+    for i, field in enumerate(parts):
+        if any(c in field for c in _UNSUPPORTED_CRON_CHARS):
+            field_names = ["分", "时", "日", "月", "周"]
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"cron 字段 '{field_names[i]}' ({field}) 包含不支持的字符 "
+                    f"({''.join(c for c in _UNSUPPORTED_CRON_CHARS if c in field)})。"
+                    f"仅支持: *, 数字, 逗号(,), 连字符(-), 斜杠(/)。"
+                    f"示例: '*/30 9-17 * * 1-5'（工作日9-17点每30分钟）"
+                ),
+            )
+
 
 @router.get("/schedules")
 def list_schedules(
@@ -75,6 +100,8 @@ def create_schedule(
         if not bot:
             raise HTTPException(status_code=404, detail="Bot 不存在")
 
+        _validate_cron(body.cron_expression)
+
         try:
             parsed = json.loads(body.target_chat_ids)
             if not isinstance(parsed, list):
@@ -107,6 +134,10 @@ def update_schedule(
         schedule = session.get(FeishuReportSchedule, schedule_id)
         if not schedule:
             raise HTTPException(status_code=404, detail="调度不存在")
+
+        if body.cron_expression is not None:
+            _validate_cron(body.cron_expression)
+
         data = body.model_dump(exclude_unset=True)
         if "target_chat_ids" in data and data["target_chat_ids"] is not None:
             try:
