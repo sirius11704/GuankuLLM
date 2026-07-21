@@ -43,7 +43,6 @@ import ProjectList from './components/ProjectList';
 import ProjectDetail from './components/ProjectDetail';
 import DatabaseModule from './components/DatabaseModule';
 import RiskSystem from './components/RiskSystem';
-import WeComBindingWidget from './components/WeComBindingWidget';
 import PostEvaluation from './components/PostEvaluation';
 import SystemSettings from './components/SystemSettings';
 import TokenUsagePage from './components/TokenUsagePage';
@@ -71,7 +70,6 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const { currentUserRole, user, isAuthenticated, logout } = useUser();
   const [isPasswordModalOpen, setIsPasswordModalOpen] = React.useState(false);
-  const [isWecomModalOpen, setIsWecomModalOpen] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [form] = Form.useForm();
   const screens = useBreakpoint();
@@ -113,7 +111,8 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   const isAdmin = currentUserRole === UserRole.ADMIN;
   const isSenior = currentUserRole === UserRole.PROJECT_MANAGER;
-  const canUseFull = isAdmin || isSenior;
+  const isCompanyLeader = currentUserRole === UserRole.COMPANY_LEADER;
+  const canUseFull = isAdmin || isSenior || isCompanyLeader;
   const roleLabel = ROLE_LABELS[currentUserRole] || currentUserRole;
 
   const menuItems = [
@@ -178,7 +177,6 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       },
     ] : []),
     { key: 'feishu-push', icon: <BellOutlined />, label: '飞书推送', onClick: () => window.location.href = '/feishu-push' },
-    { key: 'wecom', icon: <LinkOutlined />, label: '企业微信绑定', onClick: () => setIsWecomModalOpen(true) },
     { key: 'password', icon: <LockOutlined />, label: '修改密码', onClick: () => setIsPasswordModalOpen(true) },
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: logout },
   ];
@@ -442,9 +440,6 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         </Form>
       </Modal>
 
-      <Modal title="企业微信绑定" open={isWecomModalOpen} onCancel={() => setIsWecomModalOpen(false)} footer={null} width={isMobile ? '92vw' : 480}>
-        <WeComBindingWidget />
-      </Modal>
     </Layout>
   );
 };
@@ -454,7 +449,8 @@ const HomeRedirect: React.FC = () => {
   const { currentUserRole } = useUser();
   const isAdmin = currentUserRole === UserRole.ADMIN;
   const isSenior = currentUserRole === UserRole.PROJECT_MANAGER;
-  if (isAdmin || isSenior) {
+  const isCompanyLeader = currentUserRole === UserRole.COMPANY_LEADER;
+  if (isAdmin || isSenior || isCompanyLeader) {
     return <Navigate to="/dashboard" replace />;
   }
   return <Navigate to="/workspace" replace />;

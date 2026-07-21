@@ -5,6 +5,7 @@ import client from '../api/client';
 
 export const UserRole = {
   ADMIN: 'Administrator',
+  COMPANY_LEADER: 'Company Leader',
   PROJECT_MANAGER: 'Project Manager',
   ENGINEER: 'Professional Engineer',
   GUEST: 'Guest'

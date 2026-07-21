@@ -8,7 +8,7 @@ import time
 from app.core.config import settings
 from app.core.request_context import set_request_user_id
 from app.database import create_db_and_tables
-from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents, generated_files, wecom, wecom_binding, hermes_persona, hermes_control, schedules, personnel, file_tasks, feishu, feishu_reports, feishu_push
+from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents, generated_files, hermes_persona, hermes_control, schedules, personnel, file_tasks, feishu, feishu_reports, feishu_push
 from app.models.system import AccessLog
 from jose import jwt, JWTError
 from app.core import security
@@ -255,8 +255,6 @@ app.include_router(lobster.router, prefix=f"{settings.API_V1_STR}", tags=["lobst
 app.include_router(agents.router, prefix=f"{settings.API_V1_STR}", tags=["agents"])
 app.include_router(generated_files.router, prefix=f"{settings.API_V1_STR}/generated-files", tags=["generated-files"])
 app.include_router(generated_files.admin_router, prefix=f"{settings.API_V1_STR}/generated-files/admin", tags=["generated-files-admin"])
-app.include_router(wecom.router, prefix=f"{settings.API_V1_STR}/wecom", tags=["wecom"])
-app.include_router(wecom_binding.router, prefix=f"{settings.API_V1_STR}", tags=["wecom-binding"])
 app.include_router(hermes_persona.router, prefix=f"{settings.API_V1_STR}", tags=["hermes-persona"])
 app.include_router(hermes_control.router, prefix=f"{settings.API_V1_STR}", tags=["hermes-control"])
 app.include_router(knowledge.router, prefix=f"{settings.API_V1_STR}/knowledge", tags=["knowledge"])

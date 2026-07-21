@@ -5,6 +5,7 @@ import json
 
 class UserRole(str, Enum):
     ADMIN = "Administrator"
+    COMPANY_LEADER = "Company Leader"
     PROJECT_MANAGER = "Project Manager"
     ENGINEER = "Professional Engineer"
     GUEST = "Guest"

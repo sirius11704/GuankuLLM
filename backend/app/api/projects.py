@@ -65,30 +65,9 @@ def _require_project_detail_access(project: Optional[Project], current_user: Use
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    if current_user.role == UserRole.ADMIN:
+    from app.services.authorization_service import can_read_project
+    if can_read_project(project, current_user, session):
         return project
-
-    if current_user.role == UserRole.GUEST:
-        raise HTTPException(status_code=403, detail="Guest account can only view project list")
-
-    if project.manager_id == current_user.id:
-        return project
-
-    assigned_task = session.exec(
-        select(Task).where(Task.project_id == project.id, Task.assignee_id == current_user.id)
-    ).first()
-    if assigned_task:
-        return project
-
-    personnel_items = session.exec(
-        select(PersonnelPlanItem).where(PersonnelPlanItem.project_id == project.id)
-    ).all()
-    for item in personnel_items:
-        try:
-            if any(user.id == current_user.id for user in item.assigned_users):
-                return project
-        except Exception:
-            continue
 
     raise HTTPException(status_code=403, detail="Not authorized to access this project")
 
@@ -191,27 +170,12 @@ def read_projects(
         if current_user.role == UserRole.GUEST:
             return []
 
-        if current_user.role != UserRole.ADMIN:
-            managed_projects = session.exec(select(Project).where(Project.manager_id == current_user.id)).all()
-            managed_ids = {p.id for p in managed_projects if p.id is not None}
-
-            assigned_tasks = session.exec(select(Task).where(Task.assignee_id == current_user.id)).all()
-            assigned_ids = {t.project_id for t in assigned_tasks if t.project_id is not None}
-
-            personnel_items = session.exec(select(PersonnelPlanItem)).all()
-            personnel_ids = set()
-            for item in personnel_items:
-                try:
-                    if item.project_id is not None and any(user.id == current_user.id for user in item.assigned_users):
-                        personnel_ids.add(item.project_id)
-                except Exception as personnel_error:
-                    print(f"Error checking personnel plan item {item.id}: {personnel_error}", flush=True)
-
-            all_ids = managed_ids.union(assigned_ids).union(personnel_ids)
-            if not all_ids:
+        if current_user.role not in (UserRole.ADMIN, UserRole.COMPANY_LEADER):
+            from app.services.authorization_service import can_read_project
+            visible_ids = [p.id for p in session.exec(select(Project)).all() if can_read_project(p, current_user, session)]
+            if not visible_ids:
                 return []
-
-            query = query.where(Project.id.in_(all_ids))
+            query = query.where(Project.id.in_(visible_ids))
 
         query = query.options(selectinload(Project.tasks))
         projects = session.exec(query.offset(offset).limit(limit)).all()
@@ -258,8 +222,13 @@ def update_project(
     current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER))
 ):
     db_project = _require_project_detail_access(session.get(Project, project_id), current_user, session)
+    from app.services.authorization_service import can_write_project
+    if not can_write_project(db_project, current_user):
+        raise HTTPException(status_code=403, detail="Only the assigned project manager may modify this project")
     
     project_data = project_update.dict(exclude_unset=True)
+    if "manager_id" in project_data and current_user.role != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Only administrators may change the project manager")
     for key, value in project_data.items():
         setattr(db_project, key, value)
         

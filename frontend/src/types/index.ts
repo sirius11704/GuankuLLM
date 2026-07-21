@@ -81,6 +81,7 @@ export interface ParticipatingUnitCreate {
 
 export const UserRole = {
   ADMIN: "Administrator",
+  COMPANY_LEADER: "Company Leader",
   PROJECT_MANAGER: "Project Manager",
   ENGINEER: "Professional Engineer"
 } as const;

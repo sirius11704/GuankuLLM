@@ -57,11 +57,13 @@ def extract_keywords(text: str) -> List[str]:
     return out
 
 def get_accessible_project_ids(current_user: User, session: Session) -> Optional[set]:
-    if current_user.role == UserRole.ADMIN:
+    if current_user.role in (UserRole.ADMIN, UserRole.COMPANY_LEADER):
         return None
     managed_ids = session.exec(select(Project.id).where(Project.manager_id == current_user.id)).all()
-    assigned_ids = session.exec(select(Task.project_id).where(Task.assignee_id == current_user.id)).all()
-    ids = set([x for x in managed_ids if x is not None] + [x for x in assigned_ids if x is not None])
+    from app.services.authorization_service import is_project_member
+    member_ids = [p.id for p in session.exec(select(Project)).all()
+                  if p.id is not None and is_project_member(p.id, current_user.id, session)]
+    ids = set([x for x in managed_ids if x is not None] + member_ids)
     return ids
 
 def score_project_match(project_name: str, query: str, keywords: List[str]) -> float:
@@ -113,12 +115,8 @@ def find_project_by_name(project_name: str, session: Session) -> Optional[Projec
     return None
 
 def user_can_access_project(project: Project, current_user: User, session: Session) -> bool:
-    if current_user.role == UserRole.ADMIN:
-        return True
-    if project.manager_id == current_user.id:
-        return True
-    assigned = session.exec(select(Task).where(Task.project_id == project.id, Task.assignee_id == current_user.id)).first()
-    return assigned is not None
+    from app.services.authorization_service import can_read_project
+    return can_read_project(project, current_user, session)
 
 def infer_project_from_query(query: str, session: Session, current_user: User) -> Optional[Project]:
     q = (query or "").strip()
@@ -177,7 +175,7 @@ def find_user_by_name(name: str, session: Session) -> Optional[User]:
 def is_project_manager(project: Project, current_user: User) -> bool:
     if current_user.role == UserRole.ADMIN:
         return True
-    return current_user.role == UserRole.PROJECT_MANAGER and project.manager_id == current_user.id
+    return project.manager_id == current_user.id
 
 def list_projects(session: Session, current_user: User) -> str:
     """List all accessible projects."""
