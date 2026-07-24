@@ -410,8 +410,9 @@ MCP_HINT_SECRETARY = (
 # Replace the historical generic file hint.  It claimed every agent could
 # create arbitrary files, which is incompatible with document governance.
 MCP_HINT_CONTENT = (
-    "【非执行秘书交付规则】如需生成文件，只能写入 .md；不要输出 FILE_WRITTEN 标记，"
-    "也不要写入系统文件库。公文或正式文书必须交付 Markdown 草稿并提示转发给执行秘书。\n"
+    "【非执行秘书交付规则】如需生成文件，只能写入 .md；完成后在回复末尾单独一行标注 FILE_WRITTEN: <绝对路径>，"
+    "系统会自动将 .md 文件发送给对话中的用户。"
+    "公文或正式文书必须交付 Markdown 草稿并提示转发给执行秘书。\n"
     "【文件隔离】只可打开用户在当前会话直接提供的文件，禁止读取其他 Agent 的产出。"
 )
 
@@ -453,7 +454,9 @@ NON_SECRETARY_FILE_POLICY = (
     "严禁生成或声称生成 doc、docx、xls、xlsx、ppt、pptx、html、pdf 等文件。\n"
     "若用户要求公文、红头文件、通知、函件或其他正式文书：先生成内容完整的 .md 文件，"
     "并明确提醒用户：如需公文格式，请将该 md 文件转发给执行秘书，由执行秘书按文号和格式库生成。\n"
-    "生成的 .md 仅用于当前对话交付，不会进入系统文件库；不要使用其他 Agent 的文件作为输入。"
+    "生成的 .md 文件完成后，在回复末尾单独一行标注 FILE_WRITTEN: <绝对路径>，"
+    "系统会自动将文件发送给对话中的用户。回复正文中不要提及路径。\n"
+    "不要使用其他 Agent 的文件作为输入。"
 )
 
 SECRETARY_FILE_POLICY = (

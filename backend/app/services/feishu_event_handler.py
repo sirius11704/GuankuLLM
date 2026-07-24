@@ -696,7 +696,12 @@ def _process_reply_files(reply: str, session, config, chat_id, calling_user) -> 
     if config.agent_key == "executive_secretary":
         paths = [path for path in paths if os.path.realpath(path) in declared_paths]
     else:
-        paths = []
+        # Non-secretary agents may deliver only .md files in this conversation.
+        paths = [
+            path for path in paths
+            if os.path.realpath(path) in declared_paths
+            and path.lower().endswith(".md")
+        ]
     if not paths:
         return cleaned
 
@@ -720,15 +725,21 @@ def _process_reply_files(reply: str, session, config, chat_id, calling_user) -> 
             )).first()
             generated_file = existing
             if generated_file is None:
-                generated_file = GeneratedFileService.auto_save(
-                    user_id=calling_user.id,
-                    title=name,
-                    content_text=cleaned,
-                    source_module="hermes_file",
-                    generated_path=fp,
-                    generated_format=ext,
-                    agent_key=config.agent_key,
-                )
+                if config.agent_key == "executive_secretary":
+                    # Secretary files go through the full governance pipeline.
+                    generated_file = GeneratedFileService.auto_save(
+                        user_id=calling_user.id,
+                        title=name,
+                        content_text=cleaned,
+                        source_module="hermes_file",
+                        generated_path=fp,
+                        generated_format=ext,
+                        agent_key=config.agent_key,
+                    )
+                else:
+                    # Non-secretary .md files are sent but NOT saved to "我的文件".
+                    # Only the executive secretary writes to the system file library.
+                    generated_file = None
             if generated_file and config.agent_key == "executive_secretary":
                 from app.services.document_governance_service import SecretaryDocumentWorkflow
 
