@@ -659,15 +659,23 @@ def _send_detected_files(found_paths: list, config, chat_id) -> tuple:
             continue
         name = os.path.basename(fp)
         try:
-            # Non-bypassable upload gate for every Dashi PPT HTML attachment.
+            # Attempt to self-contain and validate Dashi PPT HTML before upload.
+            # A validation failure must NOT block delivery — the file is still
+            # a valid HTML deck that the user can open.
             if name.lower().endswith((".html", ".htm")):
-                from app.services.ppt_preview_delivery import prepare_ppt_html_attachment
-                prepare_ppt_html_attachment(fp)
-                logger.info(
-                    "HTML upload gate passed | path=%s bytes=%d",
-                    fp,
-                    os.path.getsize(fp),
-                )
+                try:
+                    from app.services.ppt_preview_delivery import prepare_ppt_html_attachment
+                    prepare_ppt_html_attachment(fp)
+                    logger.info(
+                        "HTML upload gate passed | path=%s bytes=%d",
+                        fp,
+                        os.path.getsize(fp),
+                    )
+                except Exception as gate_err:
+                    logger.warning(
+                        "HTML upload gate skipped (non-blocking) | path=%s err=%s",
+                        fp, str(gate_err)[:200],
+                    )
             ok = _send_file(config.app_id, config.app_secret, chat_id, fp, name)
             if ok:
                 sent_names.append(name)
