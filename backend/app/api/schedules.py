@@ -2,7 +2,7 @@
 日程管理 API
 独立于 WBS 进度计划，用于记录纠错行为和后评价补充
 """
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select
@@ -16,6 +16,23 @@ from app.api import deps
 router = APIRouter()
 
 
+def _apply_schedule_visibility(stmt, session: Session, current_user: User):
+    """Keep schedule visibility server-enforced for every workspace endpoint."""
+    if current_user.role in (UserRole.ADMIN, UserRole.COMPANY_LEADER):
+        return stmt
+
+    from sqlalchemy import or_
+
+    conditions = [Schedule.creator_id == current_user.id]
+    if current_user.role == UserRole.PROJECT_MANAGER:
+        managed_project_ids = session.exec(
+            select(Project.id).where(Project.manager_id == current_user.id)
+        ).all()
+        if managed_project_ids:
+            conditions.append(Schedule.project_id.in_(managed_project_ids))
+    return stmt.where(or_(*conditions))
+
+
 @router.post("/", response_model=ScheduleRead)
 def create_schedule(
     req: ScheduleCreate,
@@ -25,12 +42,14 @@ def create_schedule(
     project_name = None
     if req.project_id:
         project = session.get(Project, req.project_id)
-        if project:
-            project_name = project.name
+        if not project:
+            raise HTTPException(status_code=404, detail="关联项目不存在")
+        project_name = project.name
+    scheduled_at = req.scheduled_at or datetime.combine(req.schedule_date or date.today(), time.min)
     schedule = Schedule(
         name=req.name, description=req.description,
         project_id=req.project_id, project_name=project_name,
-        schedule_date=req.schedule_date, type=req.type,
+        schedule_date=scheduled_at.date(), scheduled_at=scheduled_at, type=req.type,
         creator_id=current_user.id, creator_name=current_user.full_name,
         source=req.source,
     )
@@ -57,10 +76,8 @@ def list_schedules(
         start = date(year, month, 1)
         end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
         stmt = stmt.where(Schedule.schedule_date >= start, Schedule.schedule_date < end)
-    if current_user.role != UserRole.ADMIN:
-        from sqlalchemy import or_
-        stmt = stmt.where(or_(Schedule.creator_id == current_user.id, Schedule.creator_id == None))
-    stmt = stmt.order_by(Schedule.schedule_date.desc(), Schedule.created_at.desc())
+    stmt = _apply_schedule_visibility(stmt, session, current_user)
+    stmt = stmt.order_by(Schedule.scheduled_at.desc(), Schedule.created_at.desc())
     return session.exec(stmt).all()
 
 
@@ -71,10 +88,39 @@ def get_today_schedules(
 ):
     today = date.today()
     stmt = select(Schedule).where(Schedule.schedule_date == today)
-    if current_user.role != UserRole.ADMIN:
-        from sqlalchemy import or_
-        stmt = stmt.where(or_(Schedule.creator_id == current_user.id, Schedule.creator_id == None))
-    stmt = stmt.order_by(Schedule.created_at.desc())
+    stmt = _apply_schedule_visibility(stmt, session, current_user)
+    stmt = stmt.order_by(Schedule.scheduled_at.asc(), Schedule.created_at.asc())
+    return session.exec(stmt).all()
+
+
+@router.get("/team-agenda", response_model=List[ScheduleRead])
+def get_team_agenda(
+    days_before: int = Query(default=30, ge=0, le=365),
+    days_after: int = Query(default=90, ge=1, le=365),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """Return a bounded, authorized feed of colleagues' schedules.
+
+    The personal calendar stays focused on the caller, while this feed gives
+    managers a paged view of team activity.  Applying the normal visibility
+    rule first ensures this route never expands a user's schedule access.
+    """
+    start = date.today() - timedelta(days=days_before)
+    end = date.today() + timedelta(days=days_after)
+    stmt = select(Schedule).where(
+        Schedule.creator_id != current_user.id,
+        Schedule.schedule_date >= start,
+        Schedule.schedule_date <= end,
+    )
+    stmt = _apply_schedule_visibility(stmt, session, current_user)
+    stmt = stmt.order_by(
+        Schedule.schedule_date.asc(),
+        Schedule.scheduled_at.asc(),
+        Schedule.created_at.asc(),
+    ).offset(offset).limit(limit)
     return session.exec(stmt).all()
 
 
@@ -85,9 +131,7 @@ def get_recent_activities(
     current_user: User = Depends(deps.get_current_user),
 ):
     stmt = select(Schedule)
-    if current_user.role != UserRole.ADMIN:
-        from sqlalchemy import or_
-        stmt = stmt.where(or_(Schedule.creator_id == current_user.id, Schedule.creator_id == None))
+    stmt = _apply_schedule_visibility(stmt, session, current_user)
     stmt = stmt.order_by(Schedule.created_at.desc()).limit(limit)
     return session.exec(stmt).all()
 
@@ -166,16 +210,7 @@ def check_today_log(
     session: Session = Depends(get_session),
     current_user: User = Depends(deps.get_current_user),
 ):
-    from app.models.project import WorkLog
+    from app.services.daily_log_service import has_submitted_today
     today = date.today()
-    has_written_today = session.exec(
-        select(WorkLog).where(
-            WorkLog.user_id == current_user.id,
-            WorkLog.log_date == today,
-            WorkLog.status.in_(["Submitted", "Saved"]),
-        )
-    ).first() is not None
-    pending = session.exec(
-        select(WorkLog).where(WorkLog.user_id == current_user.id, WorkLog.status == "Returned")
-    ).all()
-    return {"has_written_today": has_written_today, "pending_count": len(pending), "today": today.isoformat()}
+    has_written_today = has_submitted_today(session, current_user.id, today)
+    return {"has_written_today": has_written_today, "pending_count": 0, "today": today.isoformat()}

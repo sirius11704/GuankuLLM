@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import re
 import json
+import logging
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -20,6 +21,9 @@ _EXPORT_SCRIPTS = (
     "assets/vendor/editable-pptx-browser.js",
     "assets/vendor/pdf-lib.min.js",
 )
+_SKIP_ON_MISSING = {*_INITIAL_SCRIPTS, *_EXPORT_SCRIPTS}
+
+logger = logging.getLogger("ppt.preview_delivery")
 
 
 def _safe_inline_script(source: str) -> str:
@@ -36,13 +40,17 @@ def _make_self_contained(index_path: Path) -> None:
     for relative in _INITIAL_SCRIPTS:
         asset = deck_dir / relative
         if not asset.is_file():
-            raise ValueError(f"required deck asset is missing: {relative}")
+            # Dashi 0.4.5+ may already inline this runtime while rendering.
+            continue
         source = _safe_inline_script(asset.read_text(encoding="utf-8", errors="replace"))
         pattern = re.compile(
             rf"<script\s+src=[\"']{re.escape(relative)}[\"']\s*></script>",
             re.IGNORECASE,
         )
         html, count = pattern.subn(lambda _: f"<script>\n{source}\n</script>", html)
+        if count != 1 and relative in _SKIP_ON_MISSING:
+            # The script tag is absent when the runtime was already inlined.
+            continue
         if count != 1:
             raise ValueError(f"could not inline required deck asset: {relative}")
 
@@ -50,7 +58,8 @@ def _make_self_contained(index_path: Path) -> None:
     for relative in _EXPORT_SCRIPTS:
         asset = deck_dir / relative
         if not asset.is_file():
-            raise ValueError(f"required export asset is missing: {relative}")
+            # Dashi 0.4.5+ may already inline this runtime while rendering.
+            continue
         source = _safe_inline_script(asset.read_text(encoding="utf-8", errors="replace"))
         export_bundle.append(f"<!-- inlined {relative} -->\n<script>\n{source}\n</script>")
     marker = "</head>"
@@ -189,24 +198,117 @@ def prepare_ppt_html_attachment(index_path: Path) -> None:
         return
     _render_smoke_test(index_path)
     final_html = index_path.read_text(encoding="utf-8", errors="replace")
-    if SELF_CONTAINED_MARKER not in final_html or index_path.stat().st_size < 1_000_000:
+    if SELF_CONTAINED_MARKER not in final_html:
+        # Newer Dashi renderers can produce an inlined deck themselves, without
+        # our marker.  Accept it only when the required runtimes are present.
+        has_runtime = (
+            "importedThemeRuntime" in final_html
+            or "window.__renderRuntimeSlide" in final_html
+        )
+        has_export = (
+            "htmlToImage" in final_html
+            or "exportEditablePptxInBrowser" in final_html
+        )
+        if not has_runtime or not has_export:
+            raise ValueError("PPT HTML lacks runtime or export scripts")
+    if index_path.stat().st_size < 500_000:
         raise ValueError("PPT HTML was not converted to a self-contained attachment")
+
+
+def _has_slide_markup(html: str) -> bool:
+    return bool(
+        re.search(
+            r"<section\b[^>]*\bclass=[\"'][^\"']*\bslide\b",
+            html,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_dashi_deck(index_path: Path) -> bool:
+    """Check that a fallback candidate is a rendered Dashi deck, not an arbitrary HTML file."""
+    try:
+        html = index_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return (
+        len(html) >= 500
+        and _has_slide_markup(html)
+        and (
+            "imported-theme-runtime" in html
+            or "dashi-ppt" in html.lower()
+            or "__getVisibleSlides" in html
+        )
+    )
+
+
+def _find_single_recent_deck(expected_index: Path, task_started_at: Optional[float]) -> Optional[Path]:
+    """Recover a Dashi deck written to its own output directory after a skill upgrade.
+
+    The model is instructed to use ``expected_index``.  Dashi 0.4.5 can still
+    choose a fresh ``output/<deck>/ppt/index.html`` directory.  Only accept a
+    single Dashi deck created after this request began; ambiguity is rejected
+    rather than risking delivery of another user's file.
+    """
+    if task_started_at is None:
+        return None
+
+    try:
+        output_root = expected_index.parents[2]
+    except IndexError:
+        return None
+    if output_root.name != "output" or not output_root.is_dir():
+        return None
+
+    # Allow a small timestamp tolerance for filesystems with coarse mtimes.
+    not_before = task_started_at - 5
+    candidates = []
+    for candidate in output_root.glob("*/ppt/index.html"):
+        try:
+            if candidate.resolve() == expected_index.resolve():
+                continue
+            if candidate.stat().st_mtime < not_before:
+                continue
+        except OSError:
+            continue
+        if _is_dashi_deck(candidate):
+            candidates.append(candidate)
+
+    if len(candidates) != 1:
+        if candidates:
+            logger.warning(
+                "PPT fallback rejected ambiguous candidates | expected=%s count=%d",
+                expected_index,
+                len(candidates),
+            )
+        return None
+
+    resolved = candidates[0]
+    logger.warning(
+        "PPT delivery recovered skill-selected output | expected=%s actual=%s",
+        expected_index,
+        resolved,
+    )
+    return resolved
 
 
 def finalize_ppt_delivery(
     reply: str,
     *,
     expected_index: Path,
+    task_started_at: Optional[float] = None,
     renderer: Optional[Callable[[Path], None]] = None,
 ) -> str:
-    """Return only a safe attachment marker after validating the exact deck."""
+    """Return a safe attachment marker after validating this request's deck."""
     expected_index = Path(expected_index)
     if not expected_index.is_file():
-        return "任务未完成：未找到本次生成的 PPT HTML，未发送无效文件。"
+        recovered_index = _find_single_recent_deck(expected_index, task_started_at)
+        if recovered_index is None:
+            return "任务未完成：未找到本次生成的 PPT HTML，未发送无效文件。"
+        expected_index = recovered_index
 
     html = expected_index.read_text(encoding="utf-8", errors="replace")
-    has_slide = re.search(r"<section\b[^>]*\bclass=[\"'][^\"']*\bslide\b", html, re.IGNORECASE)
-    if len(html) < 500 or not has_slide:
+    if len(html) < 500 or not _has_slide_markup(html):
         return "任务未完成：HTML 演示文稿结构不完整，未发送损坏文件。"
 
     try:

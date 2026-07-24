@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import re
+from datetime import datetime, time, timedelta
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -33,6 +34,7 @@ TEMPLATE_TYPES = [
     {"value": "todo_reminder", "label": "待办提醒", "desc": "今日到期/即将到期的 WBS 任务提醒"},
     {"value": "token_usage", "label": "Token 用量", "desc": "个人 Token 消耗统计（今日/本月）"},
     {"value": "schedule_reminder", "label": "日程提醒", "desc": "今日日程汇总"},
+    {"value": "daily_log_reminder", "label": "日志填写提醒", "desc": "工作日 16:00 由执行秘书按今日日程提醒填写日志"},
     {"value": "knowledge_update", "label": "知识库更新", "desc": "知识库最新上传与热门内容"},
     {"value": "custom", "label": "自定义推送", "desc": "AI 自由生成内容，用自然语言描述你想要的推送"},
 ]
@@ -42,11 +44,13 @@ FREQUENCY_OPTIONS = [
     {"value": "daily_9am", "label": "每天 9:00"},
     {"value": "daily_6pm", "label": "每天 18:00"},
     {"value": "workday_9am", "label": "工作日 9:00"},
+    {"value": "workday_4pm", "label": "工作日 16:00"},
     {"value": "weekly_mon", "label": "每周一 9:00"},
     {"value": "mon_wed_fri", "label": "周一/三/五 9:00"},
 ]
 
 DEFAULT_BOT_KEY = "executive_secretary"
+FREQUENCY_OPTIONS.append({"value": "custom", "label": "自定义（自然语言）"})
 
 # ── Cron 校验（从 feishu_reports 复制，避免循环导入） ──
 
@@ -72,6 +76,22 @@ def _validate_cron(expr: str) -> None:
                 ),
             )
 
+
+def _parse_natural_push_time(text: str) -> str:
+    """Convert phrases such as '今日中午12点38分提醒我' to a cron expression."""
+    match = re.search(r"(今天|今日|明天)?.*?(上午|早上|中午|下午|晚上)?\s*(\d{1,2})[点时:](\d{1,2})?", text)
+    if not match:
+        raise HTTPException(status_code=400, detail="无法识别时间，请如：今日中午12点38分提醒我")
+    day_word, period, hour_text, minute_text = match.groups()
+    hour, minute = int(hour_text), int(minute_text or 0)
+    if period in {"下午", "晚上"} and hour < 12:
+        hour += 12
+    if not 0 <= hour <= 23 or not 0 <= minute <= 59:
+        raise HTTPException(status_code=400, detail="时间格式无效，请填写有效的时分")
+    target = datetime.now().date() + timedelta(days=1 if day_word == "明天" else 0)
+    if datetime.combine(target, time(hour, minute)) <= datetime.now():
+        raise HTTPException(status_code=400, detail="该提醒时间已过，请选择未来时间")
+    return f"{minute} {hour} {target.day} {target.month} *"
 
 def _resolve_bot(session: Session) -> FeishuBotConfig:
     """查找 executive_secretary 的可用 Bot。"""
@@ -158,6 +178,10 @@ def create_subscription(
             raise HTTPException(status_code=400, detail="自定义推送必须填写 custom_prompt")
 
         # 3. 校验 cron_expression（如果有）
+        if body.frequency == "custom":
+            if not body.cron_expression:
+                raise HTTPException(status_code=400, detail="自定义频率必须填写自然语言时间")
+            body.cron_expression = _parse_natural_push_time(body.cron_expression)
         if body.cron_expression:
             _validate_cron(body.cron_expression)
 
@@ -214,10 +238,19 @@ def update_subscription(
         if sub.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="无权修改他人的订阅")
 
-        if body.cron_expression is not None:
-            _validate_cron(body.cron_expression)
-
         data = body.model_dump(exclude_unset=True)
+        if sub.template_type == "daily_log_reminder":
+            # This is a mandatory default rule: staff may enable/disable it,
+            # but may not change its template or the fixed 16:00 workday time.
+            data = {"is_enabled": data["is_enabled"]} if "is_enabled" in data else {}
+        if data.get("frequency") == "custom":
+            natural_time = data.get("cron_expression")
+            if not natural_time:
+                raise HTTPException(status_code=400, detail="自定义频率必须填写自然语言时间")
+            data["cron_expression"] = _parse_natural_push_time(natural_time)
+        elif data.get("cron_expression") is not None:
+            _validate_cron(data["cron_expression"])
+
         for k, v in data.items():
             if v is not None:
                 setattr(sub, k, v)
@@ -239,6 +272,12 @@ def delete_subscription(
             raise HTTPException(status_code=404, detail="订阅不存在")
         if sub.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="无权删除他人的订阅")
+        if sub.template_type == "daily_log_reminder":
+            sub.is_enabled = False
+            sub.updated_at = datetime.now()
+            session.add(sub)
+            session.commit()
+            return {"success": True, "message": "日志填写提醒已关闭"}
         session.delete(sub)
         session.commit()
         return {"success": True, "message": "推送订阅已删除"}
@@ -262,8 +301,12 @@ async def test_push(
         raise HTTPException(status_code=400, detail="关联的 Bot 未启用或不存在")
 
     try:
-        await FeishuPushEngine.execute_subscription(sub, bot)
-        return {"success": True, "message": f"测试推送 '{sub.template_type}' 已发送"}
+        sent = await FeishuPushEngine.execute_subscription(sub, bot, is_test=True)
+        if not sent:
+            raise HTTPException(status_code=502, detail="测试消息未能送达飞书，请检查执行秘书应用的可用范围")
+        return {"success": True, "message": "测试消息已由执行秘书发送，请查看飞书私聊"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Test push failed subscription_id=%s", subscription_id)
-        raise HTTPException(status_code=500, detail=f"发送失败: {e}")
+        raise HTTPException(status_code=500, detail=f"测试发送失败：{e}")

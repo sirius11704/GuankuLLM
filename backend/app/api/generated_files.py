@@ -14,7 +14,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.generated_file import (
     FormatTemplateCreate,
     FormatTemplateUpdate,
@@ -32,15 +32,108 @@ router = APIRouter()
 admin_router = APIRouter()
 
 
-# ─── 用户侧路由 ─────────────────────────────────────────
+def _legacy_feature_removed() -> None:
+    raise HTTPException(
+        status_code=410,
+        detail="旧文件库与通用格式转换已下线，请使用执行秘书的文号与格式库流程。",
+    )
+
+
+@router.get("/download/{file_id}")
+def download_secretary_delivery(
+    file_id: int,
+    current_user: User = Depends(deps.get_current_user),
+):
+    """The only remaining generated-file endpoint: governed secretary delivery."""
+    gf = GeneratedFileService.get_file(file_id, user_id=current_user.id)
+    if not gf and current_user.role == UserRole.ADMIN:
+        gf = GeneratedFileService.get_file(file_id)
+    if not gf or gf.agent_key != "executive_secretary" or not gf.generated_path:
+        raise HTTPException(status_code=404, detail="受控文件不存在")
+    if not os.path.isfile(gf.generated_path):
+        raise HTTPException(status_code=404, detail="受控文件已丢失")
+    return FileResponse(
+        path=gf.generated_path,
+        filename=os.path.basename(gf.generated_path),
+        media_type="application/octet-stream",
+    )
+
 
 @router.get("/")
+def list_secretary_deliveries(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """Return the current user's persisted executive-secretary deliveries only."""
+    files, total = GeneratedFileService.list_secretary_deliveries(
+        user_id=current_user.id,
+        offset=offset,
+        limit=limit,
+    )
+    return {
+        "success": True,
+        "data": [
+            {
+                "id": file.id,
+                "title": file.title,
+                "source_module": "executive_secretary",
+                "created_at": file.created_at.isoformat() if file.created_at else None,
+                "generated_format": file.generated_format,
+                "is_official_document": file.is_official_document,
+                "document_number_id": file.document_number_id,
+            }
+            for file in files
+        ],
+        "meta": {"total": total, "offset": offset, "limit": limit},
+    }
+
+
+@router.get("/{file_id}")
+def get_secretary_delivery(
+    file_id: int,
+    current_user: User = Depends(deps.get_current_user),
+):
+    """Return preview metadata for one of the current user's secretary deliveries."""
+    file = GeneratedFileService.get_file(file_id, user_id=current_user.id)
+    if not file or file.agent_key != "executive_secretary":
+        raise HTTPException(status_code=404, detail="受控文件不存在")
+    preview = GeneratedFileService.read_delivery_preview(file.generated_path) if file.generated_path else ""
+    return {
+        "success": True,
+        "data": {
+            "id": file.id,
+            "title": file.title,
+            "content_text": preview or file.content_text or "",
+            "generated_format": file.generated_format,
+            "created_at": file.created_at.isoformat() if file.created_at else None,
+        },
+    }
+
+
+@router.delete("/{file_id}")
+def delete_secretary_delivery(
+    file_id: int,
+    current_user: User = Depends(deps.get_current_user),
+):
+    """Allow a user to remove their own persisted secretary delivery record."""
+    file = GeneratedFileService.get_file(file_id, user_id=current_user.id)
+    if not file or file.agent_key != "executive_secretary":
+        raise HTTPException(status_code=404, detail="受控文件不存在")
+    GeneratedFileService.delete_file(file_id, user_id=current_user.id)
+    return {"success": True, "message": "文件已删除"}
+
+
+# ─── 用户侧路由 ─────────────────────────────────────────
+
+@router.get("/legacy", include_in_schema=False)
 def list_my_files(
     offset: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
     current_user: User = Depends(deps.get_current_user),
 ):
     """获取当前用户的已生成文件列表。"""
+    _legacy_feature_removed()
     files, total = GeneratedFileService.list_user_files(
         user_id=current_user.id,
         offset=offset,
@@ -57,6 +150,7 @@ def list_my_files(
                 "generated_format": f.generated_format,
                 "generated_path": f.generated_path,
                 "has_file": bool(f.generated_path),
+                "review_status": f.review_status,
             }
             for f in files
         ],
@@ -64,12 +158,13 @@ def list_my_files(
     }
 
 
-@router.get("/formats")
+@router.get("/legacy/formats", include_in_schema=False)
 def list_available_formats(
     file_type: Optional[str] = Query(None),
     current_user: User = Depends(deps.get_current_user),
 ):
     """获取可用的格式模板列表（用户侧，仅启用的）。"""
+    _legacy_feature_removed()
     templates = FormatTemplateService.list_templates(
         file_type=file_type,
         active_only=True,
@@ -89,12 +184,13 @@ def list_available_formats(
     }
 
 
-@router.get("/{file_id}")
+@router.get("/legacy/{file_id}", include_in_schema=False)
 def get_file_detail(
     file_id: int,
     current_user: User = Depends(deps.get_current_user),
 ):
     """获取单个文件详情（含完整文本内容）。如 content_text 为空则自动从文件提取。"""
+    _legacy_feature_removed()
     gf = GeneratedFileService.get_file(file_id, user_id=current_user.id)
     if not gf:
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -144,24 +240,29 @@ def get_file_detail(
             "source_module": gf.source_module,
             "source_id": gf.source_id,
             "generated_format": gf.generated_format,
+            "review_status": gf.review_status,
+            "risk_review": gf.risk_review,
+            "quality_review": gf.quality_review,
+            "reviewed_at": gf.reviewed_at.isoformat() if gf.reviewed_at else None,
             "created_at": gf.created_at.isoformat() if gf.created_at else None,
         },
     }
 
 
-@router.delete("/{file_id}")
+@router.delete("/legacy/{file_id}", include_in_schema=False)
 def delete_my_file(
     file_id: int,
     current_user: User = Depends(deps.get_current_user),
 ):
     """删除我的文件。"""
+    _legacy_feature_removed()
     ok = GeneratedFileService.delete_file(file_id, user_id=current_user.id)
     if not ok:
         raise HTTPException(status_code=404, detail="文件不存在")
     return {"success": True, "message": "文件已删除"}
 
 
-@router.post("/{file_id}/generate")
+@router.post("/legacy/{file_id}/generate", include_in_schema=False)
 def generate_formatted_file(
     file_id: int,
     req: GenerateFileRequest,
@@ -169,6 +270,7 @@ def generate_formatted_file(
     session = Depends(deps.get_session),
 ):
     """生成格式化文件。调用 Hermes file_formatter Agent。"""
+    _legacy_feature_removed()
     try:
         output_path = GeneratedFileService.generate_and_save(
             file_id=file_id,
@@ -194,12 +296,13 @@ def generate_formatted_file(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/download/{file_id}")
+@router.get("/legacy/download/{file_id}", include_in_schema=False)
 def download_file(
     file_id: int,
     current_user: User = Depends(deps.get_current_user),
 ):
     """下载生成的格式化文件。"""
+    _legacy_feature_removed()
     gf = GeneratedFileService.get_file(file_id, user_id=current_user.id)
     if not gf or not gf.generated_path:
         raise HTTPException(status_code=404, detail="文件尚未生成或不存在")
@@ -218,9 +321,10 @@ def download_file(
     )
 
 
-@router.get("/output")
+@router.get("/legacy/output", include_in_schema=False)
 def download_output_file(path: str = ""):
     """直接从 output 目录下载文件（用于 Agent 生成文件的客服端下载）。"""
+    _legacy_feature_removed()
     safe_name = os.path.basename(path)
     if not safe_name or ".." in safe_name:
         raise HTTPException(status_code=400, detail="Invalid filename")
@@ -259,6 +363,7 @@ def admin_list_all_files(
                 "source_module": f.source_module,
                 "created_at": f.created_at.isoformat() if f.created_at else None,
                 "generated_format": f.generated_format,
+                "review_status": f.review_status,
             }
             for f in files
         ],

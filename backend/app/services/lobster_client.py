@@ -579,6 +579,18 @@ def call_hermes_agent(
         raise RuntimeError("Hermes is disabled (HERMES_ENABLED=false)")
 
     agent_role = AGENT_MAP.get(agent_name, agent_name)
+    if agent_name == "executive_secretary":
+        delivery_policy = (
+            "【文件权限】只有执行秘书可生成 doc、docx、xls、xlsx；PPT 只能按 dashi-ppt 生成 HTML index.html。"
+            "正式公文必须先完成系统文号流程，并严格按系统指定格式库交付。"
+        )
+    else:
+        delivery_policy = (
+            "【文件权限】你不是执行秘书，只能生成 Markdown（.md）。"
+            "如用户要求公文或正式文书，先交付 md，并提醒其转发给执行秘书生成公文格式。"
+            "严禁生成 doc/docx/xls/xlsx/ppt/pptx/html/pdf。"
+        )
+    system_prompt = delivery_policy + "\n" + (system_prompt or "")
 
     # 构建完整提示词
     full_prompt = prompt

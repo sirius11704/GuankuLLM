@@ -47,6 +47,7 @@ const TEMPLATE_LABELS: Record<string, string> = {
   todo_reminder: '待办提醒',
   token_usage: 'Token 用量',
   schedule_reminder: '日程提醒',
+  daily_log_reminder: '日志填写提醒',
   knowledge_update: '知识库更新',
   custom: '自定义推送',
 };
@@ -56,6 +57,7 @@ const FREQUENCY_LABELS: Record<string, string> = {
   daily_9am: '每天 9:00',
   daily_6pm: '每天 18:00',
   workday_9am: '工作日 9:00',
+  workday_4pm: '工作日 16:00',
   weekly_mon: '每周一 9:00',
   mon_wed_fri: '周一/三/五 9:00',
 };
@@ -65,6 +67,7 @@ const ICONS: Record<string, string> = {
   todo_reminder: '✅',
   token_usage: '🪙',
   schedule_reminder: '📅',
+  daily_log_reminder: '📝',
   knowledge_update: '📚',
   custom: '🤖',
 };
@@ -126,7 +129,10 @@ const FeishuPushSubscriptions: React.FC = () => {
     form.setFieldsValue({
       template_type: sub.template_type,
       frequency: sub.frequency,
-      cron_expression: sub.cron_expression || '',
+      // Custom frequency is stored as a resolved cron expression.  Ask for a
+      // fresh natural-language time when editing instead of treating that
+      // internal value as new user input.
+      cron_expression: sub.frequency === 'custom' ? '' : sub.cron_expression || '',
       custom_prompt: sub.custom_prompt || '',
     });
     setEditingId(sub.id);
@@ -178,7 +184,7 @@ const FeishuPushSubscriptions: React.FC = () => {
     setTestingId(id);
     try {
       const res = await client.post(`/feishu/push/subscriptions/${id}/test`);
-      message.success(res.data.message || '测试推送已发送，请查看飞书消息');
+      message.success(res.data.message || '测试消息已由执行秘书发送，请查看飞书私聊');
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '发送失败';
       message.error(msg);
@@ -200,6 +206,7 @@ const FeishuPushSubscriptions: React.FC = () => {
   // ── Derived state ──
 
   const selectedTemplate = Form.useWatch('template_type', form);
+  const selectedFrequency = Form.useWatch('frequency', form);
   const isCustom = selectedTemplate === 'custom';
   const alreadyHasCustom = subscriptions.some(s => s.template_type === 'custom');
   const canCreateCustom = editingId !== null || !alreadyHasCustom;
@@ -254,23 +261,12 @@ const FeishuPushSubscriptions: React.FC = () => {
                     >
                       测试
                     </Button>,
-                    <Button
-                      type="text"
-                      icon={<EditOutlined />}
-                      onClick={() => openEdit(sub)}
-                      key="edit"
-                    >
-                      编辑
-                    </Button>,
-                    <Popconfirm
-                      title="确定删除此订阅？"
-                      onConfirm={() => handleDelete(sub.id)}
-                      okText="删除"
-                      cancelText="取消"
-                      key="delete"
-                    >
-                      <Button type="text" danger icon={<DeleteOutlined />}>删除</Button>
-                    </Popconfirm>,
+                    ...(sub.template_type === 'daily_log_reminder' ? [] : [
+                      <Button type="text" icon={<EditOutlined />} onClick={() => openEdit(sub)} key="edit">编辑</Button>,
+                      <Popconfirm title="确定删除此订阅？" onConfirm={() => handleDelete(sub.id)} okText="删除" cancelText="取消" key="delete">
+                        <Button type="text" danger icon={<DeleteOutlined />}>删除</Button>
+                      </Popconfirm>,
+                    ]),
                   ]}
                 >
                   <div style={{ marginBottom: 12 }}>
@@ -388,9 +384,17 @@ const FeishuPushSubscriptions: React.FC = () => {
             </Select>
           </Form.Item>
 
-          <Form.Item name="cron_expression" label="自定义 Cron（可选，高级）">
-            <Input placeholder="留空使用上方预设频率，例如: 30 14 * * 1-5（工作日14:30）" />
-          </Form.Item>
+          {selectedFrequency !== 'custom' && (
+            <Form.Item name="cron_expression" label="自定义 Cron（可选，高级）">
+              <Input placeholder="留空使用上方预设频率，例如: 30 14 * * 1-5（工作日14:30）" />
+            </Form.Item>
+          )}
+
+          {selectedFrequency === 'custom' && (
+            <Form.Item name="cron_expression" label="自定义时间（一次提醒）" rules={[{ required: true, message: '请用自然语言输入未来时间' }]} extra="例如：今日中午12点38分提醒我；发送成功后该提醒自动停用">
+              <Input placeholder="今日中午12点38分提醒我" />
+            </Form.Item>
+          )}
 
           {isCustom && (
             <Form.Item

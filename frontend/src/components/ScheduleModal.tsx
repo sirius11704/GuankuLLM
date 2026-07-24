@@ -22,7 +22,7 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({ open, onClose, onCreated 
   useEffect(() => {
     if (open) {
       form.resetFields();
-      form.setFieldsValue({ schedule_date: dayjs(), type: 'normal' });
+      form.setFieldsValue({ scheduled_at: dayjs().second(0).millisecond(0), type: 'normal' });
       setScheduleType('normal');
       client.get<Project[]>('/projects')
         .then(r => setProjects(r.data || []))
@@ -37,7 +37,7 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({ open, onClose, onCreated 
         name: values.name as string,
         description: (values.description as string) || '',
         project_id: scheduleType === 'project' ? (values.project_id as number) : undefined,
-        schedule_date: (values.schedule_date as Dayjs).format('YYYY-MM-DD'),
+        scheduled_at: (values.scheduled_at as Dayjs).second(0).millisecond(0).format('YYYY-MM-DDTHH:mm:ss'),
         type: scheduleType,
         source: 'web',
       };
@@ -76,8 +76,12 @@ const ScheduleModal: React.FC<ScheduleModalProps> = ({ open, onClose, onCreated 
             </Select>
           </Form.Item>
         )}
-        <Form.Item name="schedule_date" label="日程日期" rules={[{ required: true }]}>
-          <DatePicker style={{ width: '100%' }} />
+        <Form.Item name="scheduled_at" label="日程时间" rules={[{ required: true }]}>
+          <DatePicker
+            showTime={{ format: 'HH:mm' }}
+            format="YYYY-MM-DD HH:mm"
+            style={{ width: '100%' }}
+          />
         </Form.Item>
         <Form.Item name="description" label="描述（可选）">
           <TextArea rows={3} placeholder="补充日程的详细信息..." maxLength={500} showCount />

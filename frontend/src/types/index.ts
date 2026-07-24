@@ -95,6 +95,7 @@ export interface User {
   role: UserRole;
   email?: string;
   phone?: string;
+  department?: string;
   is_active: boolean;
   permissions_json?: string;
   
@@ -123,6 +124,8 @@ export interface Task {
   progress: number;
   assignee_id?: number;
   assignee_name?: string;
+  reminder_user_id?: number;
+  reminder_user_name?: string;
   project_id: number;
   parent_id?: number;
   
@@ -159,6 +162,22 @@ export interface WorkLogCreate {
   hours?: number;
 }
 
+export interface DailyLogItem {
+  id: number;
+  log_type: 'department' | 'project';
+  department?: string;
+  project_id?: number;
+  project_name?: string;
+  user_id: number;
+  user_name: string;
+  log_date: string;
+  content: string;
+  source: string;
+  updated_at: string;
+  can_edit: boolean;
+  can_delete: boolean;
+}
+
 export interface PersonnelPlanItem {
   id: number;
   project_id: number;
@@ -191,6 +210,7 @@ export interface ScheduleItem {
   project_id?: number;
   project_name?: string;
   schedule_date: string;
+  scheduled_at?: string;
   type: 'normal' | 'project';
   creator_id?: number;
   creator_name?: string;
@@ -204,6 +224,7 @@ export interface ScheduleCreate {
   description?: string;
   project_id?: number;
   schedule_date: string;
+  scheduled_at?: string;
   type: string;
   source?: string;
 }

@@ -8,7 +8,7 @@ import time
 from app.core.config import settings
 from app.core.request_context import set_request_user_id
 from app.database import create_db_and_tables
-from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents, generated_files, hermes_persona, hermes_control, schedules, personnel, file_tasks, feishu, feishu_reports, feishu_push
+from app.api import projects, suppliers, knowledge, risks, users, tasks, cost, evaluation, contracts, auth, system, dashboard, chat, training, video_risk, token_usage, lobster, agents, generated_files, document_governance, hermes_persona, hermes_control, schedules, daily_logs, personnel, file_tasks, feishu, feishu_reports, feishu_push, onboarding
 from app.models.system import AccessLog
 from jose import jwt, JWTError
 from app.core import security
@@ -254,13 +254,15 @@ app.include_router(token_usage.router, prefix=f"{settings.API_V1_STR}/token-usag
 app.include_router(lobster.router, prefix=f"{settings.API_V1_STR}", tags=["lobster"])
 app.include_router(agents.router, prefix=f"{settings.API_V1_STR}", tags=["agents"])
 app.include_router(generated_files.router, prefix=f"{settings.API_V1_STR}/generated-files", tags=["generated-files"])
-app.include_router(generated_files.admin_router, prefix=f"{settings.API_V1_STR}/generated-files/admin", tags=["generated-files-admin"])
+app.include_router(document_governance.router, prefix=f"{settings.API_V1_STR}/document-governance", tags=["document-governance"])
 app.include_router(hermes_persona.router, prefix=f"{settings.API_V1_STR}", tags=["hermes-persona"])
 app.include_router(hermes_control.router, prefix=f"{settings.API_V1_STR}", tags=["hermes-control"])
 app.include_router(knowledge.router, prefix=f"{settings.API_V1_STR}/knowledge", tags=["knowledge"])
 app.include_router(schedules.router, prefix=f"{settings.API_V1_STR}/schedules", tags=["schedules"])
+app.include_router(daily_logs.router, prefix=f"{settings.API_V1_STR}/daily-logs", tags=["daily-logs"])
 app.include_router(personnel.router, prefix=f"{settings.API_V1_STR}/personnel", tags=["personnel"])
 app.include_router(file_tasks.router, prefix=f"{settings.API_V1_STR}/file-tasks", tags=["file-tasks"])
 app.include_router(feishu.router, prefix=f"{settings.API_V1_STR}/feishu", tags=["feishu"])
 app.include_router(feishu_reports.router, prefix=f"{settings.API_V1_STR}/feishu/reports", tags=["feishu-reports"])
 app.include_router(feishu_push.router, prefix=f"{settings.API_V1_STR}/feishu/push", tags=["feishu-push"])
+app.include_router(onboarding.router, prefix=f"{settings.API_V1_STR}/onboarding", tags=["onboarding"])

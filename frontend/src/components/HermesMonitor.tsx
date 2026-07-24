@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import client from '../api/client';
+import HermesOperationsDashboard from './HermesOperationsDashboard';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -24,7 +25,8 @@ const FILE_NAMES = ['soul.md', 'agents.md', 'mcp.json'];
 
 interface TasksData { active_count: number; tasks: { id: string; caller: string; elapsed_sec: number; prompt_preview: string }[] }
 
-const HermesMonitor: React.FC = () => {
+const LegacyHermesMonitor: React.FC = () => {
+
   const [snapshot, setSnapshot] = useState<any>(null);
   const [tasks, setTasks] = useState<TasksData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -290,5 +292,7 @@ const HermesMonitor: React.FC = () => {
     </div>
   );
 };
+
+const HermesMonitor: React.FC = () => <HermesOperationsDashboard />;
 
 export default HermesMonitor;

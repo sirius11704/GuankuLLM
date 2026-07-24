@@ -130,6 +130,12 @@ class TaskBase(SQLModel):
     parent_id: Optional[int] = Field(default=None, foreign_key="task.id")
     assignee_id: Optional[int] = Field(default=None, foreign_key="user.id")
     assignee_name: Optional[str] = None
+    # The person who receives this WBS task in the daily agenda.  It is the
+    # assignee when one exists; otherwise it falls back to the project manager.
+    # Keep this as a scalar rather than a second ORM relationship to User;
+    # Task.assignee remains the only ownership relationship.
+    reminder_user_id: Optional[int] = Field(default=None)
+    reminder_user_name: Optional[str] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
     actual_start_time: Optional[datetime] = None

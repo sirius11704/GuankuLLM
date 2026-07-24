@@ -108,12 +108,13 @@ def change_password(
         raise HTTPException(status_code=400, detail="Incorrect old password")
     
     current_user.hashed_password = get_password_hash(password_data.new_password)
+    current_user.must_change_password = False
     session.add(current_user)
     session.commit()
     return {"message": "Password updated successfully"}
 
 @router.post("/", response_model=UserRead)
-def create_user(user: UserCreate, session: Session = Depends(get_session)):
+def create_user(user: UserCreate, session: Session = Depends(get_session), current_user: User = Depends(deps.get_current_admin_user)):
     # Check existing
     existing = session.exec(select(User).where(User.username == user.username)).first()
     if existing:
@@ -133,7 +134,7 @@ def read_users(
     role: Optional[UserRole] = None,
     offset: int = 0,
     limit: int = 100,
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session), current_user: User = Depends(deps.get_current_admin_user)
 ):
     query = select(User)
     if role:
@@ -142,14 +143,14 @@ def read_users(
     return users
 
 @router.get("/{user_id}", response_model=UserRead)
-def read_user(user_id: int, session: Session = Depends(get_session)):
+def read_user(user_id: int, session: Session = Depends(get_session), current_user: User = Depends(deps.get_current_admin_user)):
     user = session.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return user
 
 @router.patch("/{user_id}", response_model=UserRead)
-def update_user(user_id: int, user_update: UserUpdate, session: Session = Depends(get_session)):
+def update_user(user_id: int, user_update: UserUpdate, session: Session = Depends(get_session), current_user: User = Depends(deps.get_current_admin_user)):
     db_user = session.get(User, user_id)
     if not db_user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -170,7 +171,7 @@ def update_user(user_id: int, user_update: UserUpdate, session: Session = Depend
     return db_user
 
 @router.delete("/{user_id}")
-def delete_user(user_id: int, session: Session = Depends(get_session)):
+def delete_user(user_id: int, session: Session = Depends(get_session), current_user: User = Depends(deps.get_current_admin_user)):
     user = session.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")

@@ -10,6 +10,7 @@ import logging
 import os
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import List, Optional
 
 from sqlmodel import Session, select, func
@@ -22,7 +23,6 @@ from app.models.generated_file import (
     FormatTemplateUpdate,
 )
 from app.models.user import User
-from app.services.file_agent import generate_file
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,34 @@ def _seed_default_formats(session: Session) -> None:
 class GeneratedFileService:
     """已生成文件业务服务。"""
 
+    @staticmethod
+    def _is_governed_secretary_delivery(agent_key: str, generated_path: Optional[str]) -> bool:
+        """Allow persistence for the executive secretary's generated files.
+
+        The executive secretary is the only agent authorized to deliver files.
+        All common document and export formats it writes are eligible for "我的文件".
+        """
+        if agent_key != "executive_secretary" or not generated_path:
+            return False
+        path = Path(generated_path)
+        if not path.is_file():
+            return False
+        return path.suffix.lower() in {
+            ".doc", ".docx", ".xls", ".xlsx",
+            ".html", ".htm", ".md", ".txt", ".csv", ".pdf",
+        }
+
+    @staticmethod
+    def read_delivery_preview(generated_path: str) -> str:
+        """Read preview text from the delivered file, never from the agent reply."""
+        try:
+            from app.services.document_parser import extract_text_from_file
+
+            return (extract_text_from_file(generated_path) or "").strip()[:50000]
+        except Exception as exc:
+            logger.warning("Delivery preview extraction failed | path=%s error=%s", generated_path, str(exc)[:160])
+            return ""
+
     # ─── 文件判定与清洗 ─────────────────────────────────────
 
     @staticmethod
@@ -325,6 +353,9 @@ class GeneratedFileService:
         content_text: str,
         source_module: str = "",
         source_id: Optional[int] = None,
+        generated_path: Optional[str] = None,
+        generated_format: Optional[str] = None,
+        agent_key: str = "",
     ) -> Optional[GeneratedFile]:
         """
         AI 生成内容自动保存。
@@ -334,36 +365,59 @@ class GeneratedFileService:
         2. 判断内容是否达到"文件"标准（通用模块需通过文件信号检测）
         3. 清洗口语化开头和结尾
         """
-        if not content_text or len(content_text.strip()) < 10:
-            return None
-
-        error_markers = ["Error:", "Exception:", "Traceback", "failed to", "超时", "调用失败"]
-        stripped = content_text.strip()
-        if any(stripped.startswith(m) for m in error_markers):
-            return None
-
-        # 通用模块的文件价值判定
-        if not GeneratedFileService._is_file_worthy(stripped, source_module):
+        if not GeneratedFileService._is_governed_secretary_delivery(agent_key, generated_path):
             logger.info(
-                "auto_save skipped: content does not meet file threshold "
-                "(source_module=%s, len=%d)",
-                source_module, len(stripped),
+                "generated-file persistence skipped by policy | agent=%s path=%s",
+                agent_key, generated_path,
             )
             return None
-
-        # 清洗口语化内容
-        cleaned = GeneratedFileService._clean_content(stripped)
-        if len(cleaned) < 10:
-            return None
+        # The record represents the delivered binary file, not a conversation
+        # summary.  The preview is extracted from that file so that "我的文件"
+        # never displays an agent reply in place of a DOCX/XLSX delivery.
+        delivery_path = str(Path(generated_path).resolve())
+        delivery_name = Path(delivery_path).name
+        delivery_title = Path(delivery_path).stem
+        cleaned = GeneratedFileService.read_delivery_preview(delivery_path)
+        if not cleaned:
+            cleaned = f"已生成文件：{delivery_name}"
+        source_module = "executive_secretary_delivery"
+        generated_format = Path(delivery_path).suffix.lower().lstrip(".")
 
         try:
             with Session(engine) as session:
+                review_data = {}
+                user = session.get(User, user_id)
+                if user:
+                    from app.services.artifact_review_service import review_artifact
+
+                    # This call is deliberately before the artifact is made
+                    # visible in the file library.  Both internal reviewers
+                    # are therefore part of every persisted deliverable.
+                    review_data = review_artifact(
+                        session,
+                        user,
+                    title=delivery_title,
+                    content=cleaned,
+                        source_module=source_module,
+                        generated_path=generated_path,
+                    )
+                else:
+                    review_data = {
+                        "review_status": "review_failed",
+                        "risk_review": "审核未执行：未找到成果所属系统用户。",
+                        "quality_review": "审核未执行：未找到成果所属系统用户。",
+                        "reviewed_at": datetime.now(),
+                    }
                 gf = GeneratedFile(
                     user_id=user_id,
-                    title=title[:200],
+                    title=delivery_title[:200],
                     content_text=cleaned,
                     source_module=source_module,
                     source_id=source_id,
+                    generated_path=delivery_path,
+                    generated_format=generated_format,
+                    agent_key=agent_key,
+                    **review_data,
                 )
                 session.add(gf)
                 session.commit()
@@ -382,6 +436,44 @@ class GeneratedFileService:
         """列出指定用户的文件（分页）。返回 (files_list, total_count)。"""
         with Session(engine) as session:
             query = select(GeneratedFile).where(GeneratedFile.user_id == user_id)
+            total = session.exec(select(func.count()).select_from(query.subquery())).one()
+            files = session.exec(
+                query.order_by(GeneratedFile.created_at.desc()).offset(offset).limit(limit)
+            ).all()
+            return list(files), total
+
+    @staticmethod
+    def list_secretary_deliveries(
+        user_id: int,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple:
+        """List only persisted executive-secretary deliveries owned by a user."""
+        with Session(engine) as session:
+            query = select(GeneratedFile).where(
+                GeneratedFile.user_id == user_id,
+                GeneratedFile.agent_key == "executive_secretary",
+                GeneratedFile.generated_path.is_not(None),
+            )
+            total = session.exec(select(func.count()).select_from(query.subquery())).one()
+            files = session.exec(
+                query.order_by(GeneratedFile.created_at.desc()).offset(offset).limit(limit)
+            ).all()
+            return list(files), total
+
+    @staticmethod
+    def list_secretary_deliveries(
+        user_id: int,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple:
+        """List only persisted executive-secretary deliveries owned by a user."""
+        with Session(engine) as session:
+            query = select(GeneratedFile).where(
+                GeneratedFile.user_id == user_id,
+                GeneratedFile.agent_key == "executive_secretary",
+                GeneratedFile.generated_path.is_not(None),
+            )
             total = session.exec(select(func.count()).select_from(query.subquery())).one()
             files = session.exec(
                 query.order_by(GeneratedFile.created_at.desc()).offset(offset).limit(limit)
@@ -441,9 +533,37 @@ class GeneratedFileService:
         为已保存的文本内容生成格式化文件。
         返回生成文件的绝对路径。
         """
+        # Kept only for legacy callers; the public endpoint was retired in
+        # favour of the controlled executive-secretary delivery workflow.
+        from app.services.file_agent import generate_file
+
         gf = GeneratedFileService.get_file(file_id, user_id=user_id)
         if not gf:
             raise ValueError(f"File not found: {file_id}")
+
+        # Older records may predate the mandatory review gate.  Formatting one
+        # into a downloadable document is still a delivery action, so review
+        # the underlying content first instead of granting an audit bypass.
+        if gf.review_status not in {"reviewed_passed", "review_attention"}:
+            with Session(engine) as review_session:
+                review_user = review_session.get(User, user_id)
+                review_file = review_session.get(GeneratedFile, file_id)
+                if review_user and review_file:
+                    from app.services.artifact_review_service import review_artifact
+
+                    review_data = review_artifact(
+                        review_session,
+                        review_user,
+                        title=review_file.title,
+                        content=review_file.content_text,
+                        source_module=review_file.source_module,
+                        generated_path=review_file.generated_path,
+                    )
+                    for key, value in review_data.items():
+                        setattr(review_file, key, value)
+                    review_session.add(review_file)
+                    review_session.commit()
+                    gf.review_status = review_file.review_status
 
         format_config = {}
         if file_type in ("docx", "ppt") and format_template_id:

@@ -29,6 +29,41 @@ logging.basicConfig(
 logger = logging.getLogger("feishu.worker")
 
 
+def _may_use_agent(session: Any, system_user_id: int, config: Any, chat_id: str) -> bool:
+    """Enforce per-user Feishu agent authorization before any context or model work."""
+    if not system_user_id:
+        # An unbound account is handled by the normal handler, which explains
+        # how to complete the binding.  Do not turn that case into a denial.
+        return True
+
+    from app.models.user import User, UserRole
+    from app.services.feishu_event_handler import _auto_send
+
+    user = session.get(User, system_user_id)
+    if not user or user.role == UserRole.ADMIN:
+        return True
+    if not getattr(user, "agent_access_configured", False):
+        return True
+
+    try:
+        allowed = set(json.loads(user.agent_access_json or "[]"))
+    except (TypeError, ValueError):
+        allowed = set()
+    if config.agent_key in allowed:
+        return True
+
+    logger.warning(
+        "Agent access denied | user_id=%s agent=%s", system_user_id, config.agent_key
+    )
+    _auto_send(
+        config.app_id,
+        config.app_secret,
+        chat_id,
+        "\u60a8\u5f53\u524d\u6743\u9650\u4e0d\u8db3\uff0c\u5982\u9700\u8981\u6743\u9650\u8bf7\u8054\u7cfb\u7ba1\u7406\u5458\u3002",
+    )
+    return False
+
+
 def _pid_file(app_id: str) -> str:
     return os.path.join(_PROJECT_ROOT, ".feishu_pid_" + app_id.replace("/", "_"))
 
@@ -134,6 +169,13 @@ def _handle_event(config: Any, event_data: Any) -> None:
                     session.commit()
                 elif existing.is_active and existing.system_user_id:
                     system_user_id = existing.system_user_id
+
+            # This is intentionally at the worker boundary: a denied request
+            # must not enter conversation history, task tracking, or the LLM.
+            if msg_type in {"text", "post"} and not _may_use_agent(
+                session, system_user_id, config, chat_id
+            ):
+                return
 
             if msg_type == "text":
                 try: text = json.loads(content_str).get("text", "")

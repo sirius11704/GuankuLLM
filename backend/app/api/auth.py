@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
@@ -10,7 +10,7 @@ from app.models.user import User
 from pydantic import BaseModel
 
 class Token(BaseModel):
-    access_token: str; token_type: str; user_id: int; role: str; full_name: str; notes: str = ""
+    access_token: str; token_type: str; user_id: int; role: str; full_name: str; notes: str = ""; must_change_password: bool = False
 
 router = APIRouter()
 
@@ -46,6 +46,9 @@ def login_access_token(
         raise HTTPException(status_code=400, detail="Incorrect username or password")
     
     print(f"Login successful for: {form_data.username}", flush=True)
+    user.last_login_at = datetime.now()
+    session.add(user)
+    session.commit()
     access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = security.create_access_token(
         subject=user.id, expires_delta=access_token_expires
@@ -57,4 +60,5 @@ def login_access_token(
         "role": user.role,
         "full_name": user.full_name,
         "notes": user.notes or "",
+        "must_change_password": user.must_change_password,
     }

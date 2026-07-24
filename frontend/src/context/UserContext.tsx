@@ -19,7 +19,7 @@ export const ROLE_LABELS: Record<string, string> = {
 };
 
 interface User {
-  id: number; username: string; full_name: string; role: UserRole; notes?: string | null;
+  id: number; username: string; full_name: string; role: UserRole; notes?: string | null; must_change_password?: boolean;
 }
 
 interface UserContextType {
@@ -34,20 +34,31 @@ interface UserContextType {
 
 const UserContext = createContext<UserContextType | undefined>(undefined);
 
+const getStoredUser = (): User | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const value = localStorage.getItem('user');
+    return value ? JSON.parse(value) as User : null;
+  } catch {
+    return null;
+  }
+};
+
 export const UserProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(() => getStoredUser());
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
-  const [currentUserRole, setCurrentUserRole] = useState<UserRole>(UserRole.ENGINEER); // Default for safety
+  const [currentUserRole, setCurrentUserRole] = useState<UserRole>(
+    () => getStoredUser()?.role || UserRole.ENGINEER,
+  );
 
   useEffect(() => {
     // Restore session
     const storedToken = localStorage.getItem('token');
-    const storedUser = localStorage.getItem('user');
+    const storedUser = getStoredUser();
     if (storedToken && storedUser) {
         setToken(storedToken);
-        const parsedUser = JSON.parse(storedUser);
-        setUser(parsedUser);
-        setCurrentUserRole(parsedUser.role as UserRole);
+        setUser(storedUser);
+        setCurrentUserRole(storedUser.role as UserRole);
         // Set bearer token in client
         client.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
     }

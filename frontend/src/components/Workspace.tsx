@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   Row, Col, Card, Calendar, Badge, List, Typography, Tag,
   Button, Space, Timeline, Statistic, Grid, Avatar,
-  Segmented, Switch, Tooltip, Modal, Spin,
+  Segmented, Switch, Tooltip, Modal, Spin, Dropdown, Collapse, Drawer,
 } from 'antd';
 import {
   CalendarOutlined, ClockCircleOutlined, ProjectOutlined,
@@ -16,7 +16,8 @@ import client from '../api/client';
 import { useUser, UserRole } from '../context/UserContext';
 import type { ScheduleItem, LogBadgeStatus, WorkspaceStats, WbsTasksResponse, WbsTaskItem } from '../types';
 import ScheduleModal from './ScheduleModal';
-import DailyLogModal from './DailyLogModal';
+import UnifiedDailyLogModal, { type DailyLogMode } from './UnifiedDailyLogModal';
+import DailyLogLibraryModal from './DailyLogLibraryModal';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -27,7 +28,14 @@ interface CalendarEvent {
   type: 'milestone' | 'meeting' | 'deadline' | 'review' | 'task';
   title: string;
   project: string;
+  time?: string;
   source?: string;
+}
+
+interface TeamScheduleDateGroup {
+  date: string;
+  schedules: ScheduleItem[];
+  creators: Array<{ name: string; schedules: ScheduleItem[] }>;
 }
 
 const MOCK_EVENTS: CalendarEvent[] = [
@@ -98,15 +106,25 @@ const MOCK_ACTIVITIES = [
 const Workspace: React.FC = () => {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
-  const { currentUserRole } = useUser();
-  const isAdmin = currentUserRole === UserRole.ADMIN || currentUserRole === UserRole.PROJECT_MANAGER;
+  const { currentUserRole, user } = useUser();
+  const isAdmin = currentUserRole === UserRole.ADMIN
+    || currentUserRole === UserRole.COMPANY_LEADER
+    || currentUserRole === UserRole.PROJECT_MANAGER;
+  const canViewTeamAgenda = currentUserRole === UserRole.ADMIN
+    || currentUserRole === UserRole.COMPANY_LEADER;
 
   const [selectedDate, setSelectedDate] = useState<Dayjs>(dayjs());
   const [viewMode, setViewMode] = useState<string>('calendar');
-  const [useMock, setUseMock] = useState(true);
+  const [useMock, setUseMock] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
-  const [dailyLogModalOpen, setDailyLogModalOpen] = useState(false);
+  const [dailyLogMode, setDailyLogMode] = useState<DailyLogMode | null>(null);
+  const [dailyLogLibraryOpen, setDailyLogLibraryOpen] = useState(false);
   const [realSchedules, setRealSchedules] = useState<ScheduleItem[]>([]);
+  const [teamSchedules, setTeamSchedules] = useState<ScheduleItem[]>([]);
+  const [teamAgendaOpen, setTeamAgendaOpen] = useState(false);
+  const [teamAgendaLoading, setTeamAgendaLoading] = useState(false);
+  const [teamAgendaHasMore, setTeamAgendaHasMore] = useState(false);
+  const [recentSchedules, setRecentSchedules] = useState<ScheduleItem[]>([]);
   const [logBadge, setLogBadge] = useState<LogBadgeStatus>({ has_written_today: true, pending_count: 0, today: '' });
   const [workspaceStats, setWorkspaceStats] = useState<WorkspaceStats | null>(null);
   const [wbsTasks, setWbsTasks] = useState<WbsTaskItem[]>([]);
@@ -119,12 +137,56 @@ const Workspace: React.FC = () => {
   // 获取真实数据
   useEffect(() => {
     if (!useMock) {
-      client.get<ScheduleItem[]>('/schedules/').then(r => setRealSchedules(r.data || [])).catch(() => {});
+      if (!canViewTeamAgenda || user?.id) {
+        client.get<ScheduleItem[]>('/schedules/').then(r => {
+          const schedules = r.data || [];
+          setRealSchedules(canViewTeamAgenda
+            ? schedules.filter(schedule => schedule.creator_id === user?.id)
+            : schedules);
+        }).catch(() => {});
+      }
+      client.get<ScheduleItem[]>('/schedules/recent-activity').then(r => setRecentSchedules(r.data || [])).catch(() => {});
       client.get<LogBadgeStatus>('/schedules/badge-check').then(r => setLogBadge(r.data)).catch(() => {});
       client.get<WorkspaceStats>('/dashboard/workspace-stats').then(r => setWorkspaceStats(r.data)).catch(() => {});
       client.get<WbsTasksResponse>('/schedules/calendar-wbs').then(r => setWbsTasks(r.data?.tasks || [])).catch(() => {});
     }
-  }, [useMock, scheduleModalOpen, dailyLogModalOpen]);
+  }, [useMock, scheduleModalOpen, dailyLogMode, dailyLogLibraryOpen, canViewTeamAgenda, user?.id]);
+
+  useEffect(() => {
+    if (useMock || !canViewTeamAgenda || !user?.id) {
+      setTeamSchedules([]);
+      setTeamAgendaHasMore(false);
+      return;
+    }
+    setTeamAgendaLoading(true);
+    client.get<ScheduleItem[]>('/schedules/team-agenda', {
+      params: { days_before: 30, days_after: 90, limit: 100, offset: 0 },
+    }).then(r => {
+      const schedules = r.data || [];
+      setTeamSchedules(schedules);
+      setTeamAgendaHasMore(schedules.length === 100);
+    }).catch(() => {
+      setTeamSchedules([]);
+      setTeamAgendaHasMore(false);
+    }).finally(() => setTeamAgendaLoading(false));
+  }, [useMock, canViewTeamAgenda, user?.id, scheduleModalOpen]);
+
+  const loadMoreTeamSchedules = async () => {
+    if (teamAgendaLoading || !teamAgendaHasMore) return;
+    setTeamAgendaLoading(true);
+    try {
+      const response = await client.get<ScheduleItem[]>('/schedules/team-agenda', {
+        params: { days_before: 30, days_after: 90, limit: 100, offset: teamSchedules.length },
+      });
+      const schedules = response.data || [];
+      setTeamSchedules(previous => [...previous, ...schedules]);
+      setTeamAgendaHasMore(schedules.length === 100);
+    } catch {
+      setTeamAgendaHasMore(false);
+    } finally {
+      setTeamAgendaLoading(false);
+    }
+  };
 
   const showBadge = !logBadge.has_written_today;
 
@@ -138,11 +200,16 @@ const Workspace: React.FC = () => {
 
   // 动态活动
   const displayActivities = useMemo(() => {
-    if (!useMock && workspaceStats?.recent_activities?.length) {
-      return workspaceStats.recent_activities;
-    }
-    return MOCK_ACTIVITIES;
-  }, [useMock, workspaceStats]);
+    if (useMock) return MOCK_ACTIVITIES;
+    return recentSchedules.map(schedule => ({
+      time: dayjs(schedule.created_at).format('M月D日 HH:mm'),
+      action: '新建日程',
+      target: schedule.name,
+      user: schedule.creator_name || '系统用户',
+      project: schedule.project_name || '个人日程',
+      color: schedule.type === 'project' ? '#7c3aed' : '#00d4ff',
+    }));
+  }, [useMock, recentSchedules]);
 
   // 待办：模拟用 MOCK_TODOS，真实用 WBS 任务
   const todoItems = useMemo(() => {
@@ -220,13 +287,16 @@ const Workspace: React.FC = () => {
       });
       // 日程
       realSchedules.forEach(s => {
-        const ds = s.schedule_date;
+        const occurrence = s.scheduled_at || `${s.schedule_date}T00:00:00`;
+        const ds = dayjs(occurrence).format('YYYY-MM-DD');
+        const time = s.scheduled_at ? dayjs(occurrence).format('HH:mm') : undefined;
         if (!map[ds]) map[ds] = [];
         map[ds].push({
           date: ds,
           type: s.type === 'project' ? 'meeting' : 'task',
-          title: s.name,
+          title: time ? `${time} ${s.name}` : s.name,
           project: s.project_name || '个人日程',
+          time,
         });
       });
     }
@@ -242,6 +312,88 @@ const Workspace: React.FC = () => {
     const today = dayjs().format('YYYY-MM-DD');
     return eventsByDate[today] || [];
   }, [eventsByDate]);
+
+  const teamScheduleGroups = useMemo<TeamScheduleDateGroup[]>(() => {
+    const byDate = new Map<string, ScheduleItem[]>();
+    teamSchedules.forEach(schedule => {
+      const dateKey = dayjs(schedule.scheduled_at || schedule.schedule_date).format('YYYY-MM-DD');
+      byDate.set(dateKey, [...(byDate.get(dateKey) || []), schedule]);
+    });
+    return [...byDate.entries()].map(([dateKey, schedules]) => {
+      const byCreator = new Map<string, ScheduleItem[]>();
+      schedules.forEach(schedule => {
+        const creator = schedule.creator_name || '未记录创建人';
+        byCreator.set(creator, [...(byCreator.get(creator) || []), schedule]);
+      });
+      return {
+        date: dateKey,
+        schedules,
+        creators: [...byCreator.entries()].map(([name, creatorSchedules]) => ({
+          name,
+          schedules: creatorSchedules,
+        })),
+      };
+    }).sort((a, b) => {
+      const today = dayjs().format('YYYY-MM-DD');
+      const aIsHistory = a.date < today;
+      const bIsHistory = b.date < today;
+      if (aIsHistory !== bIsHistory) return aIsHistory ? 1 : -1;
+      return a.date.localeCompare(b.date);
+    });
+  }, [teamSchedules]);
+
+  const teamAgendaSummary = useMemo(() => {
+    const today = dayjs().format('YYYY-MM-DD');
+    const sevenDaysLater = dayjs().add(7, 'day').endOf('day');
+    return {
+      today: teamSchedules.filter(schedule => schedule.schedule_date === today).length,
+      upcoming: teamSchedules.filter(schedule => {
+        const occurrence = dayjs(schedule.scheduled_at || schedule.schedule_date);
+        return occurrence.isAfter(dayjs().startOf('day')) && occurrence.isBefore(sevenDaysLater);
+      }).length,
+      people: new Set(teamSchedules.map(schedule => schedule.creator_id || schedule.creator_name)).size,
+    };
+  }, [teamSchedules]);
+
+  const teamScheduleCollapseItems = (groups: TeamScheduleDateGroup[]) => groups.map(group => ({
+    key: group.date,
+    label: (
+      <Space size={8} wrap>
+        <Text strong>{dayjs(group.date).format('M月D日 dddd')}</Text>
+        <Tag color="blue">{group.schedules.length} 条</Tag>
+        <Text type="secondary" style={{ fontSize: 12 }}>{group.creators.length} 人安排</Text>
+      </Space>
+    ),
+    children: (
+      <div style={{ display: 'grid', gap: 12 }}>
+        {group.creators.map(creator => (
+          <div key={creator.name} style={{ borderLeft: '3px solid #bfdbfe', paddingLeft: 10 }}>
+            <Space size={6} style={{ marginBottom: 6 }}>
+              <Avatar size={22} style={{ background: '#2563eb', fontSize: 11 }}>{creator.name.slice(0, 1)}</Avatar>
+              <Text strong style={{ fontSize: 13 }}>{creator.name}</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>{creator.schedules.length} 条日程</Text>
+            </Space>
+            <div style={{ display: 'grid', gap: 6 }}>
+              {creator.schedules.map(schedule => (
+                <div key={schedule.id} style={{ padding: '8px 10px', background: '#f8fafc', borderRadius: 8 }}>
+                  <Space size={[6, 4]} wrap>
+                    <Tag color={schedule.type === 'project' ? 'purple' : 'blue'} style={{ margin: 0 }}>
+                      {schedule.scheduled_at ? dayjs(schedule.scheduled_at).format('HH:mm') : '全天'}
+                    </Tag>
+                    <Text strong style={{ fontSize: 13 }}>{schedule.name}</Text>
+                    {schedule.project_name && <Tag style={{ margin: 0 }}>{schedule.project_name}</Tag>}
+                  </Space>
+                  <div style={{ color: '#64748b', fontSize: 12, lineHeight: 1.6, marginTop: 4, whiteSpace: 'pre-wrap' }}>
+                    {schedule.description || '未填写日程说明'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    ),
+  }));
 
   const dateCellRender: CalendarProps<Dayjs>['cellRender'] = (current, info) => {
     if (info.type !== 'date') return info.originNode;
@@ -421,14 +573,25 @@ const Workspace: React.FC = () => {
               onClick={() => setScheduleModalOpen(true)}>
               新建日程
             </Button>
-            <Tooltip title={showBadge ? '今日尚未写日报，请及时填写' : '今日日报已完成'}>
+            <Tooltip title={showBadge ? '今日尚未填写日志，请及时填写' : '今日日志已完成'}>
               <Badge dot={showBadge} color="red" offset={[-4, 4]}>
-                <Button icon={<FileTextOutlined />} style={{ borderRadius: 8, borderColor: showBadge ? '#ef4444' : undefined }}
-                  onClick={() => setDailyLogModalOpen(true)}>
-                  写日报
-                </Button>
+                <Dropdown
+                  menu={{
+                    items: [
+                      { key: 'department', label: '填写部门日志', onClick: () => setDailyLogMode('department') },
+                      { key: 'project', label: '填写项目日志', onClick: () => setDailyLogMode('project') },
+                    ],
+                  }}
+                >
+                  <Button icon={<FileTextOutlined />} style={{ borderRadius: 8, borderColor: showBadge ? '#ef4444' : undefined }}>
+                    写日志
+                  </Button>
+                </Dropdown>
               </Badge>
             </Tooltip>
+            <Button icon={<FileTextOutlined />} style={{ borderRadius: 8 }} onClick={() => setDailyLogLibraryOpen(true)}>
+              日志库
+            </Button>
           </Space>
         </Col>
       </Row>
@@ -464,7 +627,7 @@ const Workspace: React.FC = () => {
 
           {/* 日历 */}
           <Card
-            title={<Space><CalendarOutlined style={{ color: '#3b82f6' }} /><Text strong>项目日程</Text></Space>}
+            title={<Space><CalendarOutlined style={{ color: '#3b82f6' }} /><Text strong>{canViewTeamAgenda ? '我的日程与任务' : '项目日程'}</Text></Space>}
             style={{ borderRadius: 12, border: '1px solid #f1f5f9', marginBottom: 16 }}
             bodyStyle={{ padding: '8px 16px 16px' }}
           >
@@ -487,7 +650,7 @@ const Workspace: React.FC = () => {
           {/* 选中日期详情 */}
           {selectedEvents.length > 0 && (
             <Card
-              title={<Space><CalendarOutlined style={{ color: '#3b82f6' }} /><Text strong>{selectedDate.format('M月D日')} 日程详情</Text></Space>}
+              title={<Space><CalendarOutlined style={{ color: '#3b82f6' }} /><Text strong>{selectedDate.format('M月D日')} {canViewTeamAgenda ? '我的日程与任务详情' : '日程详情'}</Text></Space>}
               style={{ borderRadius: 12, border: '1px solid #f1f5f9' }}
               bodyStyle={{ padding: '8px 16px' }}
             >
@@ -512,6 +675,43 @@ const Workspace: React.FC = () => {
 
         {/* 右侧面板 */}
         <Col xs={24} lg={8}>
+          {canViewTeamAgenda && !useMock && (
+            <Card
+              title={<Space><TeamOutlined style={{ color: '#2563eb' }} /><Text strong>团队日程</Text></Space>}
+              extra={<Button type="link" size="small" onClick={() => setTeamAgendaOpen(true)}>查看全部 <RightOutlined /></Button>}
+              style={{ borderRadius: 12, border: '1px solid #bfdbfe', marginBottom: 16 }}
+              bodyStyle={{ padding: '12px' }}
+            >
+              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 10 }}>
+                下列为其他员工创建的日程；个人日程已独立显示在左侧日历中。
+              </Text>
+              <Row gutter={8} style={{ marginBottom: 10 }}>
+                {[
+                  { label: '今日', value: teamAgendaSummary.today },
+                  { label: '未来 7 天', value: teamAgendaSummary.upcoming },
+                  { label: '涉及人员', value: teamAgendaSummary.people },
+                ].map(item => (
+                  <Col span={8} key={item.label}>
+                    <div style={{ textAlign: 'center', padding: '8px 2px', background: '#eff6ff', borderRadius: 8 }}>
+                      <div style={{ color: '#1d4ed8', fontSize: 18, fontWeight: 700 }}>{item.value}</div>
+                      <div style={{ color: '#64748b', fontSize: 11 }}>{item.label}</div>
+                    </div>
+                  </Col>
+                ))}
+              </Row>
+              {teamAgendaLoading && teamScheduleGroups.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: 16 }}><Spin size="small" /></div>
+              ) : teamScheduleGroups.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: 16, color: '#94a3b8', fontSize: 13 }}>当前时间范围内暂无其他员工日程</div>
+              ) : (
+                <Collapse
+                  size="small"
+                  items={teamScheduleCollapseItems(teamScheduleGroups.slice(0, 4))}
+                  defaultActiveKey={[teamScheduleGroups[0].date]}
+                />
+              )}
+            </Card>
+          )}
           {/* 待办任务 */}
           <Card
             title={<Space><ClockCircleOutlined style={{ color: '#3b82f6' }} /><Text strong>待办任务</Text><Tag color="blue">{todayTodos.length} 项</Tag></Space>}
@@ -584,9 +784,39 @@ const Workspace: React.FC = () => {
       {/* 日程Modal */}
       <ScheduleModal open={scheduleModalOpen} onClose={() => setScheduleModalOpen(false)}
         onCreated={() => setScheduleModalOpen(false)} />
-      {/* 日报Modal */}
-      <DailyLogModal open={dailyLogModalOpen} onClose={() => setDailyLogModalOpen(false)}
-        onSubmitted={() => setDailyLogModalOpen(false)} />
+      {dailyLogMode && (
+        <UnifiedDailyLogModal
+          open={Boolean(dailyLogMode)}
+          mode={dailyLogMode}
+          onClose={() => setDailyLogMode(null)}
+          onSubmitted={() => setDailyLogMode(null)}
+        />
+      )}
+      <DailyLogLibraryModal
+        open={dailyLogLibraryOpen}
+        onClose={() => setDailyLogLibraryOpen(false)}
+      />
+
+      <Drawer
+        title={<Space><TeamOutlined style={{ color: '#2563eb' }} /><Text strong>全部团队日程</Text><Tag color="blue">{teamSchedules.length} 条</Tag></Space>}
+        open={teamAgendaOpen}
+        onClose={() => setTeamAgendaOpen(false)}
+        width={720}
+      >
+        <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+          按日期和创建人分组展示。每条日程均包含创建人、项目、时间及日程说明。
+        </Text>
+        {teamScheduleGroups.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 40, color: '#94a3b8' }}>暂无团队日程</div>
+        ) : (
+          <Collapse items={teamScheduleCollapseItems(teamScheduleGroups)} defaultActiveKey={[teamScheduleGroups[0].date]} />
+        )}
+        {teamAgendaHasMore && (
+          <div style={{ textAlign: 'center', marginTop: 16 }}>
+            <Button loading={teamAgendaLoading} onClick={loadMoreTeamSchedules}>加载更多日程</Button>
+          </div>
+        )}
+      </Drawer>
 
       {/* ── 全部待办任务 Modal ── */}
       <Modal

@@ -33,11 +33,11 @@ const Login: React.FC = () => {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       });
 
-      const { access_token, user_id, role, full_name, notes } = res.data;
+      const { access_token, user_id, role, full_name, notes, must_change_password } = res.data;
 
       login(access_token, {
         id: user_id, username: values.username, role: role,
-        full_name: full_name, notes: notes || '',
+        full_name: full_name, notes: notes || '', must_change_password: !!must_change_password,
       });
 
       message.success('登录成功');

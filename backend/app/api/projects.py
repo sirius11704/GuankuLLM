@@ -31,6 +31,11 @@ from app.services.project_service import (
 )
 from app.services.document_parser import extract_text_from_file
 from app.services.generated_file_service import GeneratedFileService
+from app.services.project_assignment_service import (
+    apply_default_reminder,
+    assign_task_or_default_reminder,
+    reconcile_project_task_assignments,
+)
 
 router = APIRouter()
 
@@ -305,6 +310,10 @@ def create_task_for_project(
     
     db_task = Task.from_orm(task)
     db_task.project_id = project_id
+    try:
+        assign_task_or_default_reminder(session, db_task, project, task.assignee_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     session.add(db_task)
     session.commit()
     session.refresh(db_task)
@@ -660,6 +669,12 @@ def generate_wbs(
         
         # Create Task
         db_task = Task(project_id=project_id, **t_dict)
+        try:
+            apply_default_reminder(session, db_task, project)
+        except ValueError:
+            # Imported/AI-generated WBS must never leave a non-staffed owner
+            # behind.  A missing or invalid owner is safely routed to the PM.
+            assign_task_or_default_reminder(session, db_task, project, None)
         session.add(db_task)
         session.commit()
         session.refresh(db_task)
@@ -726,6 +741,10 @@ def upload_wbs_file(
             temp_preds = t_dict.pop("temp_predecessors", [])
             
             db_task = Task(project_id=project_id, **t_dict)
+            try:
+                apply_default_reminder(session, db_task, project)
+            except ValueError:
+                assign_task_or_default_reminder(session, db_task, project, None)
             session.add(db_task)
             session.commit()
             session.refresh(db_task)
@@ -841,9 +860,11 @@ def delete_personnel_item(
     item = session.get(PersonnelPlanItem, item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Personnel item not found")
-    _require_project_detail_access(session.get(Project, item.project_id), current_user, session)
+    project = _require_project_detail_access(session.get(Project, item.project_id), current_user, session)
     session.delete(item)
     session.commit()
+    if reconcile_project_task_assignments(session, project):
+        session.commit()
     return {"ok": True}
 
 @router.patch("/personnel/{item_id}", response_model=PersonnelPlanItemRead)
@@ -888,6 +909,9 @@ def update_personnel_item(
     session.add(db_item)
     session.commit()
     session.refresh(db_item)
+    project = session.get(Project, db_item.project_id)
+    if project and reconcile_project_task_assignments(session, project):
+        session.commit()
     # Re-query to ensure relationship is loaded for response
     db_item = session.exec(select(PersonnelPlanItem).options(selectinload(PersonnelPlanItem.assigned_users)).where(PersonnelPlanItem.id == item_id)).one()
     return db_item

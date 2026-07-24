@@ -211,17 +211,19 @@ def daily_usage(
     session: Session = Depends(get_session),
     current_user: User = Depends(deps.get_current_admin_user),
 ):
-    from app.models.wecom import WeComBinding as _WB
+    from app.models.feishu import FeishuUserBinding
     from app.models.token_usage import TokenTransaction, TokenTransactionType
     td = date.today()
     ts = datetime.combine(td, datetime.min.time())
-    bindings = session.exec(select(_WB).where(_WB.is_active == True)).all()
-    bd = []; total_msgs = 0
-    for b in sorted(bindings, key=lambda x: -x.messages_today)[:20]:
-        total_msgs += b.messages_today
-        bd.append({"name": b.wecom_name or b.wecom_user_id or "?",
-                   "messages_today": b.messages_today, "daily_limit": b.daily_limit,
-                   "priority": b.priority})
+    bindings = session.exec(select(FeishuUserBinding).where(FeishuUserBinding.is_active == True)).all()
+    bd = []
+    for binding in bindings:
+        if not binding.system_user_id:
+            continue
+        user = session.get(User, binding.system_user_id)
+        bd.append({"name": (user.full_name if user else "") or binding.feishu_name or binding.feishu_union_id[-8:],
+                   "feishu_name": binding.feishu_name, "messages_today": 0,
+                   "daily_limit": 0, "priority": "normal"})
     txs = session.exec(select(TokenTransaction).where(
         TokenTransaction.transaction_type == TokenTransactionType.USAGE,
         TokenTransaction.created_at >= ts)).all()
@@ -232,13 +234,78 @@ def daily_usage(
         uid = str(t.user_id)
         if uid not in by_user:
             u = session.get(User, t.user_id)
-            by_user[uid] = {"name": u.username if u else uid, "tokens": 0, "count": 0}
+            by_user[uid] = {"name": (u.full_name or u.username) if u else uid, "tokens": 0, "count": 0}
         by_user[uid]["tokens"] += t.total_tokens
         by_user[uid]["count"] += 1
     tu = sorted(by_user.values(), key=lambda x: -x["tokens"])[:10]
-    return {"date": td.isoformat(), "total_messages": total_msgs,
+    return {"date": td.isoformat(), "total_messages": len(bindings),
             "total_tokens": total_tokens, "total_cost": total_cost,
             "bindings": bd, "token_users": tu}
+
+
+@router.get("/operations-dashboard")
+def operations_dashboard(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """Single source of truth for the administrator Hermes operations console."""
+    from app.models.feishu import FeishuBotConfig, FeishuUserBinding
+    from app.models.token_usage import TokenTransaction, TokenTransactionType
+    from app.services.feishu_gateway import get_feishu_status
+    from app.services.hermes_task_tracker import get_tracker
+
+    snapshot = get_tracker().snapshot()
+    active_tasks = get_tracker().active_tasks()
+    today_start = datetime.combine(date.today(), datetime.min.time())
+    transactions = session.exec(select(TokenTransaction).where(
+        TokenTransaction.transaction_type == TokenTransactionType.USAGE,
+        TokenTransaction.created_at >= today_start,
+    )).all()
+    token_by_user = {}
+    for tx in transactions:
+        user = session.get(User, tx.user_id)
+        name = (user.full_name or user.username) if user else str(tx.user_id)
+        row = token_by_user.setdefault(name, {"name": name, "tokens": 0, "calls": 0})
+        row["tokens"] += tx.total_tokens
+        row["calls"] += 1
+
+    gateway = get_feishu_status()
+    enabled_bots = session.exec(select(FeishuBotConfig).where(FeishuBotConfig.is_enabled == True)).all()
+    bound_users = session.exec(select(FeishuUserBinding).where(
+        FeishuUserBinding.is_active == True,
+        FeishuUserBinding.system_user_id != None,
+    )).all()
+    alerts = []
+    for task in active_tasks:
+        if task.get("elapsed_sec", 0) >= max(int(task.get("timeout", 90)), 90):
+            alerts.append({"level": "critical", "type": "任务超时", "task": task})
+        elif task.get("elapsed_sec", 0) >= 60:
+            alerts.append({"level": "warning", "type": "任务耗时过长", "task": task})
+    for task in snapshot.get("history", [])[:20]:
+        if task.get("status") in ("failed", "timeout"):
+            alerts.append({"level": "warning", "type": "近期任务异常", "task": task})
+
+    return {
+        "generated_at": datetime.now().isoformat(),
+        "health": {"hermes": snapshot.get("is_healthy", False), "detail": snapshot.get("health") or {}},
+        "feishu": {
+            "enabled_bots": len(enabled_bots),
+            "connected_bots": sum(1 for bot in enabled_bots if gateway.get("bots", {}).get(bot.app_id, {}).get("is_connected")),
+            "bound_users": len(bound_users),
+        },
+        "summary": {
+            "active_tasks": len(active_tasks),
+            "total_calls": snapshot.get("stats", {}).get("total_calls", 0),
+            "success_count": snapshot.get("stats", {}).get("total_ok", 0),
+            "failure_count": snapshot.get("stats", {}).get("total_failures", 0) + snapshot.get("stats", {}).get("total_timeouts", 0),
+            "average_elapsed_ms": snapshot.get("stats", {}).get("avg_elapsed_ms", 0),
+            "today_tokens": sum(tx.total_tokens for tx in transactions),
+        },
+        "active_tasks": active_tasks,
+        "history": snapshot.get("history", []),
+        "alerts": alerts[:20],
+        "token_users": sorted(token_by_user.values(), key=lambda row: -row["tokens"])[:10],
+    }
 
 
 # ── KB统计 ──

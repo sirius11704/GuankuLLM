@@ -287,7 +287,7 @@ const Dashboard: React.FC = () => {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
   const { currentUserRole } = useUser();
-  const isAdmin = currentUserRole === UserRole.ADMIN || currentUserRole === UserRole.PROJECT_MANAGER;
+  const isAdmin = currentUserRole === UserRole.ADMIN;
 
   const [mapReady, setMapReady] = useState(false);
   const [mapLevel, setMapLevel] = useState<'province' | 'city'>('province');
@@ -295,7 +295,7 @@ const Dashboard: React.FC = () => {
   const [agentCount, setAgentCount] = useState(12);
   const [agentsOnline, setAgentsOnline] = useState(12);
   const [todayCallCount, setTodayCallCount] = useState(8617);
-  const [useMock, setUseMock] = useState(true);
+  const [useMock, setUseMock] = useState(false);
   const [realStats, setRealStats] = useState<RealDashboardStats | null>(null);
   const [agentStats, setAgentStats] = useState<AgentStats | null>(null);
 

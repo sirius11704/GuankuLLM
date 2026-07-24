@@ -31,6 +31,11 @@ class FeishuPushSubscription(SQLModel, table=True):
         default=None, max_length=100,
         description="高级模式下的自定义 cron，优先级高于 frequency",
     )
+    target_schedule_id: Optional[int] = Field(
+        default=None,
+        foreign_key="schedule.id",
+        description="执行秘书创建的一次性日程提醒所对应的日程",
+    )
     custom_prompt: Optional[str] = Field(
         default=None,
         description="仅 template_type=custom 时使用，用户自然语言描述推送内容",
@@ -63,6 +68,7 @@ class PushSubscriptionRead(SQLModel):
     template_type: str
     frequency: str
     cron_expression: Optional[str]
+    target_schedule_id: Optional[int]
     custom_prompt: Optional[str]
     is_enabled: bool
     last_sent_at: Optional[datetime]

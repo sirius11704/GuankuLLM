@@ -2,6 +2,7 @@ from typing import Optional, List
 from sqlmodel import Field, SQLModel, Relationship
 from enum import Enum
 import json
+from datetime import datetime
 
 class UserRole(str, Enum):
     ADMIN = "Administrator"
@@ -18,6 +19,26 @@ class UserBase(SQLModel):
     role: UserRole = Field(default=UserRole.ENGINEER)
     email: Optional[str] = None
     phone: Optional[str] = None
+    department: Optional[str] = None
+    gender: Optional[str] = None
+    age: Optional[int] = None
+    age: Optional[int] = None
+    personnel_status: Optional[str] = Field(default="在岗")
+    must_change_password: bool = Field(default=False)
+    agent_access_json: str = Field(default="[]")
+    agent_access_configured: bool = Field(default=False)
+    profile_json: str = Field(default="{}")
+    profile_editors_json: str = Field(default="[]")
+    departed_at: Optional[datetime] = None
+    last_login_at: Optional[datetime] = None
+    agent_access_json: str = Field(default="[]")
+    agent_access_configured: bool = Field(default=False)
+    must_change_password: bool = Field(default=False)
+    department: Optional[str] = None
+    gender: Optional[str] = None
+    age: Optional[int] = None
+    age: Optional[int] = None
+    personnel_status: Optional[str] = Field(default="在岗")
     is_active: bool = True
     
     # Expert Profile Fields
@@ -60,6 +81,12 @@ class UserUpdate(SQLModel):
     role: Optional[UserRole] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    department: Optional[str] = None
+    gender: Optional[str] = None
+    personnel_status: Optional[str] = None
+    department: Optional[str] = None
+    gender: Optional[str] = None
+    personnel_status: Optional[str] = None
     is_active: Optional[bool] = None
     permissions_json: Optional[str] = None
     title: Optional[str] = None

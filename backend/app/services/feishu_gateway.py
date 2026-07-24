@@ -23,6 +23,7 @@ from sqlmodel import Session, select
 
 from app.database import engine
 from app.models.feishu import FeishuBotConfig
+from app.models.onboarding import FeishuOnboardingConfig
 from app.models.system import SystemConfig
 
 logger = logging.getLogger("feishu.gateway")
@@ -33,6 +34,7 @@ _bot_lock = threading.Lock()
 _gateway_lock_fd = None  # 文件锁句柄，进程存活期间持有
 
 _WORKER_SCRIPT = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "feishu_worker.py")
+_ONBOARDING_WORKER_SCRIPT = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "feishu_onboarding_worker.py")
 _PID_DIR = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..")
 _GATEWAY_LOCK = _os.path.join(_PID_DIR, ".feishu_gateway_mutex")
 _VENV_PYTHON = _os.path.join(
@@ -124,6 +126,9 @@ def _get_all_known_app_ids():
                 select(FeishuBotConfig).where(FeishuBotConfig.is_enabled == True)
             ).all()
             ids.update(b.app_id for b in bots)
+            onboarding = s.exec(select(FeishuOnboardingConfig).where(FeishuOnboardingConfig.enabled == True)).first()
+            if onboarding:
+                ids.add("onboarding")
     except Exception:
         pass
     return ids
@@ -193,6 +198,22 @@ def _bot_main(app_id):
         time.sleep(delay)
 
 
+def _onboarding_main():
+    """Keep the dedicated new-member event listener alive."""
+    while not _stop.is_set():
+        try:
+            proc = subprocess.Popen([_VENV_PYTHON, _ONBOARDING_WORKER_SCRIPT], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            with open(_pid_file("onboarding"), "w") as pid_file:
+                pid_file.write(str(proc.pid))
+            for line in proc.stdout:
+                if line.strip():
+                    logger.info("Onboarding worker: %s", line.strip())
+        except Exception as exc:
+            logger.error("Onboarding worker error: %s", str(exc)[:200])
+        if not _stop.is_set():
+            time.sleep(5)
+
+
 def _ensure_system_config(session):
     defaults = {"feishu_enabled": "true", "feishu_ws_connected": "false"}
     for key, val in defaults.items():
@@ -256,6 +277,7 @@ def start_feishu_gateway():
     with Session(engine) as s:
         _ensure_system_config(s)
         bots = _get_bot_configs(s)
+        onboarding = s.exec(select(FeishuOnboardingConfig).where(FeishuOnboardingConfig.enabled == True)).first()
 
     if not bots:
         logger.info("Feishu gateway: no enabled bots")
@@ -274,6 +296,10 @@ def start_feishu_gateway():
             daemon=True, name="feishu-bot-" + bot.agent_key,
         )
         t.start()
+        started += 1
+
+    if onboarding and onboarding.app_id and onboarding.app_secret and not _is_worker_alive("onboarding"):
+        threading.Thread(target=_onboarding_main, daemon=True, name="feishu-onboarding").start()
         started += 1
 
     if started:

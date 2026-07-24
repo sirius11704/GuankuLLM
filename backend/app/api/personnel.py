@@ -1,7 +1,9 @@
 """人员管理 API"""
 import logging
+import json
 from datetime import datetime
 from typing import List, Optional
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session, select
 
@@ -17,6 +19,160 @@ from app.api import deps
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+class DirectoryUserUpdate(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[UserRole] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    department: Optional[str] = None
+    gender: Optional[str] = None
+    age: Optional[int] = None
+    personnel_status: Optional[str] = None
+    title: Optional[str] = None
+    specialties: Optional[str] = None
+    certificates: Optional[str] = None
+    years_of_experience: Optional[int] = None
+    notes: Optional[str] = None
+    is_active: Optional[bool] = None
+    password: Optional[str] = None
+    feishu_binding_id: Optional[int] = None
+    unbind_feishu: bool = False
+    profile: Optional[dict] = None
+    profile_editor_ids: Optional[list[int]] = None
+    agent_keys: Optional[list[str]] = None
+
+class ConfirmDelete(BaseModel):
+    confirmation: str
+
+
+@router.get("/directory")
+def list_user_directory(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_admin_user),
+):
+    """The only personnel directory: canonical system users enriched with linked data."""
+    from app.models.feishu import FeishuUserBinding
+    from sqlalchemy.orm import selectinload
+
+    users = session.exec(select(User).order_by(User.full_name, User.username)).all()
+    bindings = session.exec(select(FeishuUserBinding).where(FeishuUserBinding.is_active == True)).all()
+    by_user = {binding.system_user_id: binding for binding in bindings if binding.system_user_id}
+    plans = session.exec(select(PersonnelPlanItem).options(selectinload(PersonnelPlanItem.assigned_users))).all()
+    projects = {project.id: project for project in session.exec(select(Project)).all()}
+    assignments: dict[int, list[dict]] = {user.id: [] for user in users if user.id}
+    for project in projects.values():
+        if project.manager_id:
+            assignments.setdefault(project.manager_id, []).append({"project_id": project.id, "project_name": project.name, "role": "项目经理", "responsibilities": "项目负责人"})
+    for plan in plans:
+        project = projects.get(plan.project_id)
+        if not project:
+            continue
+        for assigned in plan.assigned_users:
+            assignments.setdefault(assigned.id, []).append({"project_id": project.id, "project_name": project.name, "role": plan.role, "responsibilities": plan.responsibilities})
+    # A user can be both the project manager and a member of a personnel-plan item.
+    # The directory is project-centric, so collapse those role records into one project.
+    for user_id, rows in assignments.items():
+        merged: dict[int, dict] = {}
+        for row in rows:
+            project_id = row["project_id"]
+            if project_id not in merged:
+                merged[project_id] = {**row, "_roles": [row["role"]], "_responsibilities": [row["responsibilities"]]}
+                continue
+            if row["role"] not in merged[project_id]["_roles"]:
+                merged[project_id]["_roles"].append(row["role"])
+            if row["responsibilities"] and row["responsibilities"] not in merged[project_id]["_responsibilities"]:
+                merged[project_id]["_responsibilities"].append(row["responsibilities"])
+        assignments[user_id] = [{
+            "project_id": row["project_id"], "project_name": row["project_name"],
+            "role": " / ".join(row["_roles"]),
+            "responsibilities": "；".join(row["_responsibilities"]),
+        } for row in merged.values()]
+    return [{
+        "id": user.id, "username": user.username, "full_name": user.full_name, "role": user.role,
+        "email": user.email, "phone": user.phone, "department": user.department, "gender": user.gender, "age": user.age,
+        "personnel_status": user.personnel_status or ("在岗" if user.is_active else "停用"),
+        "title": user.title, "specialties": user.specialties, "certificates": user.certificates,
+        "years_of_experience": user.years_of_experience, "notes": user.notes, "is_active": user.is_active,
+        "account_status": "已登录" if user.last_login_at else "未登录", "last_login_at": user.last_login_at,
+        "profile": json.loads(user.profile_json or "{}"), "profile_editor_ids": json.loads(user.profile_editors_json or "[]"),
+        "agent_keys": json.loads(user.agent_access_json or "[]"), "departed_at": user.departed_at,
+        "feishu": ({"id": binding.id, "name": binding.feishu_name, "union_id": binding.feishu_union_id, "active": binding.is_active} if (binding := by_user.get(user.id)) else None),
+        "projects": assignments.get(user.id, []),
+    } for user in users]
+
+
+@router.patch("/directory/{user_id}")
+def update_user_directory(
+    user_id: int,
+    payload: DirectoryUserUpdate,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """Update the canonical user and its one-to-one Feishu relation together."""
+    from app.core.security import get_password_hash
+    from app.models.feishu import FeishuUserBinding
+
+    user = session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="System user not found")
+    is_admin = current_user.role == UserRole.ADMIN
+    editors = set(json.loads(user.profile_editors_json or "[]"))
+    if not is_admin and current_user.id not in editors:
+        raise HTTPException(status_code=403, detail="Not authorized to edit this personnel profile")
+    changes = payload.model_dump(exclude_unset=True, exclude={"feishu_binding_id", "unbind_feishu", "profile", "profile_editor_ids", "agent_keys"})
+    if not is_admin:
+        changes = {k: v for k, v in changes.items() if k in {"department", "gender", "age", "title", "specialties", "certificates", "years_of_experience", "notes"}}
+    password = changes.pop("password", None)
+    for key, value in changes.items():
+        setattr(user, key, value)
+    if payload.profile is not None:
+        user.profile_json = json.dumps(payload.profile, ensure_ascii=False)
+    if is_admin and payload.profile_editor_ids is not None:
+        user.profile_editors_json = json.dumps(payload.profile_editor_ids)
+    if is_admin and payload.agent_keys is not None:
+        user.agent_access_json = json.dumps(payload.agent_keys)
+        user.agent_access_configured = True
+    if password:
+        user.hashed_password = get_password_hash(password)
+    active = session.exec(select(FeishuUserBinding).where(FeishuUserBinding.system_user_id == user_id, FeishuUserBinding.is_active == True)).all()
+    if payload.unbind_feishu:
+        for binding in active:
+            binding.system_user_id = None
+            binding.updated_at = datetime.now()
+            session.add(binding)
+    if payload.feishu_binding_id is not None:
+        binding = session.get(FeishuUserBinding, payload.feishu_binding_id)
+        if not binding:
+            raise HTTPException(status_code=404, detail="Feishu binding not found")
+        other = session.exec(select(FeishuUserBinding).where(FeishuUserBinding.system_user_id == user_id, FeishuUserBinding.is_active == True, FeishuUserBinding.id != binding.id)).all()
+        for old in other:
+            old.system_user_id = None
+            old.updated_at = datetime.now()
+            session.add(old)
+        binding.system_user_id = user_id
+        binding.updated_at = datetime.now()
+        session.add(binding)
+    session.add(user)
+    session.commit()
+    return {"ok": True}
+
+@router.delete("/directory/{user_id}")
+def delete_system_user(user_id: int, payload: ConfirmDelete, session: Session = Depends(get_session), current_user: User = Depends(deps.get_current_admin_user)):
+    if payload.confirmation != "DELETE":
+        raise HTTPException(status_code=400, detail="Confirmation must be DELETE")
+    if user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="Cannot delete the current administrator")
+    from app.models.feishu import FeishuUserBinding
+    from app.models.project import PersonnelAssignment
+    user = session.get(User, user_id)
+    if not user: raise HTTPException(status_code=404, detail="System user not found")
+    for binding in session.exec(select(FeishuUserBinding).where(FeishuUserBinding.system_user_id == user_id)).all(): session.delete(binding)
+    for row in session.exec(select(PersonnelAssignment).where(PersonnelAssignment.user_id == user_id)).all(): session.delete(row)
+    for record in session.exec(select(Personnel).where(Personnel.system_user_id == user_id)).all(): session.delete(record)
+    session.delete(user); session.commit()
+    return {"ok": True}
 
 
 @router.post("/", response_model=PersonnelRead)

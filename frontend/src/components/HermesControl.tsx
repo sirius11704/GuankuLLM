@@ -550,7 +550,7 @@ const HermesControl: React.FC = () => {
                 <Card title={<Space><BarChartOutlined /> 今日用量 {usage && <Tag>{usage.date}</Tag>}</Space>} style={{ ...cardStyle, background: solidBg }}>
                   {usage && <>
                     <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-                      <Col span={8}><Statistic title="企微消息" value={usage.total_messages} suffix="条" /></Col>
+                      <Col span={8}><Statistic title="飞书绑定用户" value={usage.total_messages} suffix="人" /></Col>
                       <Col span={8}><Statistic title="AI Token" value={usage.total_tokens.toLocaleString()} suffix="Token" valueStyle={{ color: usage.total_tokens > 0 ? '#3b82f6' : '#8c8c8c' }} /></Col>
                       <Col span={8}><Statistic title="成本" value={usage.total_cost.toFixed(2)} prefix="¥" /></Col>
                     </Row>
@@ -560,8 +560,8 @@ const HermesControl: React.FC = () => {
                 </Card>
               </Col>
               <Col xs={24} xl={8}>
-                <Card title={<Space><TeamOutlined /> 企微用量明细 ({usage?.bindings?.length || 0} 人)</Space>} style={{ ...cardStyle, background: solidBg }}>
-                  {usage && usage.bindings.length > 0 ? <Table dataSource={usage.bindings.slice(0, 15)} rowKey="name" size="small" pagination={false} columns={[{ title: '用户', dataIndex: 'name', ellipsis: true }, { title: '用量', key: 'u', width: 120, render: (_: any, r: any) => <Progress percent={r.daily_limit > 0 ? Math.round(r.messages_today / r.daily_limit * 100) : 0} size="small" status={r.messages_today >= r.daily_limit ? 'exception' : 'active'} format={() => r.messages_today + '/' + r.daily_limit} /> }, { title: '优先级', dataIndex: 'priority', width: 60, render: (v: string) => <Tag color={v === 'high' ? 'red' : v === 'normal' ? 'gold' : 'green'}>{v}</Tag> }]} /> : <Empty description="暂无活跃绑定" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+                <Card title={<Space><TeamOutlined /> 飞书绑定用户 ({usage?.bindings?.length || 0} 人)</Space>} style={{ ...cardStyle, background: solidBg }}>
+                  {usage && usage.bindings.length > 0 ? <Table dataSource={usage.bindings.slice(0, 15)} rowKey="name" size="small" pagination={false} columns={[{ title: '系统真实姓名', dataIndex: 'name', ellipsis: true }, { title: '飞书名称', dataIndex: 'feishu_name', ellipsis: true }]} /> : <Empty description="暂无活跃飞书绑定" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
                 </Card>
                 <Card title={<Space><DatabaseOutlined /> 知识库 {kbStats && <Tag color="blue">{kbStats.total} 条</Tag>}</Space>} style={{ ...cardStyle, background: solidBg, marginTop: 16 }}>
                   {kbStats && <Table dataSource={kbStats.by_category} rowKey="category" size="small" pagination={false} columns={[{ title: '分类', dataIndex: 'category' }, { title: '数量', dataIndex: 'count', width: 80, align: 'right' as const, render: (v: number) => <Text strong>{v}</Text> }]} />}

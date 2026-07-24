@@ -19,10 +19,12 @@ import os
 import re
 import time as _time
 import requests
+from datetime import datetime, timedelta
 from sqlmodel import Session
 
 from app.models.user import User
 from app.models.feishu import FeishuBotConfig
+from app.models.project import Project
 
 logger = logging.getLogger("feishu.handler")
 
@@ -202,36 +204,67 @@ def _upload_file_to_feishu(app_id, app_secret, file_path, file_name, duration=No
         return None
 
 def _send_file(app_id, app_secret, chat_id, file_path, file_name=""):
-    """Send file to Feishu chat - uploads then sends as file message."""
+    """Send a file with the same rate-limit protection used for text replies."""
     if not file_name:
         file_name = os.path.basename(file_path)
     file_key = _upload_file_to_feishu(app_id, app_secret, file_path, file_name)
     if not file_key:
         return False
-    token = _get_tenant_token(app_id, app_secret)
-    if not token:
-        return False
-    try:
-        r = requests.post(
-            "https://open.feishu.cn/open-apis/im/v1/messages",
-            params={"receive_id_type": "chat_id"},
-            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-            json={
-                "receive_id": chat_id,
-                "msg_type": "file",
-                "content": json.dumps({"file_key": file_key}, ensure_ascii=False),
-            },
-            timeout=10,
-        )
-        data = r.json()
-        if data.get("code") == 0:
-            logger.info("Feishu file sent: %s", file_name)
-            return True
-        logger.error("Feishu file send failed: %s", data.get("msg", ""))
-        return False
-    except Exception as e:
-        logger.error("Feishu file send error: %s", str(e)[:200])
-        return False
+
+    last_code = None
+    for attempt in range(_RATE_LIMIT_RETRIES + 1):
+        wait = _check_send_rate(app_id)
+        if wait > 0:
+            _time.sleep(wait)
+
+        token = _get_tenant_token(app_id, app_secret)
+        if not token:
+            logger.error("Feishu file send skipped: unable to obtain tenant token")
+            return False
+        try:
+            r = requests.post(
+                "https://open.feishu.cn/open-apis/im/v1/messages",
+                params={"receive_id_type": "chat_id"},
+                headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                json={
+                    "receive_id": chat_id,
+                    "msg_type": "file",
+                    "content": json.dumps({"file_key": file_key}, ensure_ascii=False),
+                },
+                timeout=20,
+            )
+            data = r.json()
+            code = data.get("code", -1)
+            last_code = code
+            if code == 0:
+                _record_send(app_id)
+                logger.info("Feishu file sent: %s", file_name)
+                return True
+
+            message = data.get("msg", "")
+            if code in _FEISHU_RATE_LIMIT_CODES and attempt < _RATE_LIMIT_RETRIES:
+                delay = min(_RATE_LIMIT_BASE_DELAY * (2 ** attempt), 30.0)
+                logger.warning(
+                    "Feishu file rate-limited code=%s msg=%s (attempt %d/%d), retry in %.1fs",
+                    code, message, attempt + 1, 1 + _RATE_LIMIT_RETRIES, delay,
+                )
+                _token_store.pop(f"{app_id}:{app_secret[:8]}", None)
+                _time.sleep(delay)
+                continue
+
+            logger.error("Feishu file send failed: code=%s msg=%s", code, message)
+            return False
+        except Exception as exc:
+            logger.error(
+                "Feishu file send error (attempt %d/%d): %s",
+                attempt + 1, 1 + _RATE_LIMIT_RETRIES, str(exc)[:200],
+            )
+            if attempt < _RATE_LIMIT_RETRIES:
+                _time.sleep(min(_RATE_LIMIT_BASE_DELAY * (2 ** attempt), 10.0))
+                continue
+
+    logger.error("Feishu file send FAILED after all retries | last_code=%s", last_code)
+    return False
 
 def _send_message(app_id, app_secret, chat_id, content, msg_type="text", card=None):
     """Send message to Feishu chat with rate-limit retry + backoff.
@@ -651,6 +684,19 @@ def _send_detected_files(found_paths: list, config, chat_id) -> tuple:
 def _process_reply_files(reply: str, session, config, chat_id, calling_user) -> str:
     """Detect file paths in reply, strip them, send files, save to DB."""
     cleaned, paths = _detect_files_and_clean_reply(reply)
+    # A path mentioned while analysing the user's upload is not a generated
+    # deliverable.  Only an explicit FILE_WRITTEN declaration is eligible for
+    # sending or saving, and only from the executive secretary.
+    # Use the SAME character class as _detect_files_and_clean_reply Pattern 1
+    # so that the cross-reference never rejects a path because of trailing text.
+    declared_paths = {
+        os.path.realpath(match.group(1).strip().strip("`").rstrip("。，,."))
+        for match in re.finditer(r"(?m)^\s*FILE_WRITTEN:\s*([^\s\r\n,。，]+)", reply or "")
+    }
+    if config.agent_key == "executive_secretary":
+        paths = [path for path in paths if os.path.realpath(path) in declared_paths]
+    else:
+        paths = []
     if not paths:
         return cleaned
 
@@ -665,19 +711,35 @@ def _process_reply_files(reply: str, session, config, chat_id, calling_user) -> 
             continue
         try:
             from app.models.generated_file import GeneratedFile
+            from app.services.generated_file_service import GeneratedFileService
             ext = os.path.splitext(fp)[1].lower().lstrip(".")
             name = os.path.basename(fp)
-            gf = GeneratedFile(
-                user_id=calling_user.id,
-                title=name,
-                generated_path=fp,
-                generated_format=ext,
-                source_module="hermes_file",
-                content_text="",
-            )
-            session.add(gf)
-            session.commit()
-            logger.info("GeneratedFile saved | user=%s path=%s", calling_user.username, fp)
+            existing = session.exec(select(GeneratedFile).where(
+                GeneratedFile.user_id == calling_user.id,
+                GeneratedFile.generated_path == fp,
+            )).first()
+            generated_file = existing
+            if generated_file is None:
+                generated_file = GeneratedFileService.auto_save(
+                    user_id=calling_user.id,
+                    title=name,
+                    content_text=cleaned,
+                    source_module="hermes_file",
+                    generated_path=fp,
+                    generated_format=ext,
+                    agent_key=config.agent_key,
+                )
+            if generated_file and config.agent_key == "executive_secretary":
+                from app.services.document_governance_service import SecretaryDocumentWorkflow
+
+                SecretaryDocumentWorkflow.register_delivery(
+                    session, calling_user, generated_file, reply,
+                )
+            if generated_file:
+                logger.info(
+                    "Governed generated file saved | user=%s agent=%s path=%s",
+                    calling_user.username, config.agent_key, fp,
+                )
         except Exception as gf_err:
             logger.error("GeneratedFile save failed: %s", str(gf_err)[:200])
 
@@ -705,9 +767,19 @@ def _handle_long_task_if_pending(reply: str, session, config, chat_id, calling_u
             cleaned, paths = _detect_files_and_clean_reply(result_text)
             task_label = ("长任务" + ("超时" if is_timeout else "完成"))
 
+            sent, missing = _send_detected_files(paths, config, chat_id) if paths else ([], [])
+
             if is_timeout:
                 _auto_send_safe(config.app_id, config.app_secret, chat_id,
                               result_text, task_label)
+            elif missing:
+                _auto_send_safe(
+                    config.app_id,
+                    config.app_secret,
+                    chat_id,
+                    "\u4efb\u52a1\u5df2\u5b8c\u6210\uff0c\u4f46\u9644\u4ef6\u53d1\u9001\u5931\u8d25\uff1a{}\u3002\u6587\u4ef6\u5df2\u4fdd\u5b58\u5728\u201c\u6211\u7684\u6587\u4ef6\u201d\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u6216\u8054\u7cfb\u7ba1\u7406\u5458\u3002".format("\u3001".join(missing)),
+                    task_label,
+                )
             elif paths and all(path.lower().endswith((".html", ".htm")) for path in paths):
                 _auto_send_safe(config.app_id, config.app_secret, chat_id,
                               cleaned.strip() or "任务已完成！", task_label)
@@ -720,7 +792,6 @@ def _handle_long_task_if_pending(reply: str, session, config, chat_id, calling_u
                 msg = " 任务已完成！\n\n" + cleaned[:4000]
                 _auto_send_safe(config.app_id, config.app_secret, chat_id, msg, task_label)
 
-            _send_detected_files(paths, config, chat_id)
             _USER_LONG_TASKS.pop(user_key, None)
         except Exception as _e:
             logger.error("Long task delivery err: %s", str(_e)[:200])
@@ -816,6 +887,361 @@ def _resolve_feishu_user(session, union_id):
     return u, (u.role == _UR.ADMIN)
 
 
+def _parse_secretary_schedule_request(content: str):
+    """Recognise a direct Feishu request such as a tomorrow-morning meeting."""
+    text = (content or "").strip()
+    query_words = ("\u67e5\u8be2", "\u67e5\u770b", "\u6211\u7684\u65e5\u7a0b", "\u65e5\u7a0b\u5217\u8868")
+    creation_words = (
+        "\u63d0\u9192", "\u5b89\u6392", "\u53c2\u52a0", "\u51fa\u5e2d",
+        "\u5f00\u4f1a", "\u4f1a\u8bae", "\u4f8b\u4f1a",
+    )
+    if not text or any(word in text for word in query_words):
+        return None
+    if not any(word in text for word in creation_words):
+        return None
+
+    date_match = re.search(r"(\d{4})[\u5e74\-/](\d{1,2})[\u6708\-/](\d{1,2})\u65e5?", text)
+    base_date = datetime.now().date()
+    if date_match:
+        try:
+            base_date = datetime(
+                int(date_match.group(1)), int(date_match.group(2)), int(date_match.group(3))
+            ).date()
+        except ValueError:
+            return None
+    elif "\u660e\u5929" in text:
+        base_date += timedelta(days=1)
+    elif "\u540e\u5929" in text:
+        base_date += timedelta(days=2)
+
+    time_match = re.search(r"(\u4e0a\u5348|\u65e9\u4e0a|\u4e2d\u5348|\u4e0b\u5348|\u665a\u4e0a)?\s*(\d{1,2})(?:\u70b9|\u65f6|:)(\d{1,2})?", text)
+    if not time_match:
+        return None
+    period, hour_text, minute_text = time_match.groups()
+    hour, minute = int(hour_text), int(minute_text or 0)
+    if period in {"\u4e0b\u5348", "\u665a\u4e0a"} and hour < 12:
+        hour += 12
+    if period == "\u4e2d\u5348" and hour < 11:
+        hour += 12
+    if hour > 23 or minute > 59:
+        return None
+
+    occurrence = datetime.combine(base_date, datetime.min.time()).replace(hour=hour, minute=minute)
+    name_match = re.search(r"(?:\u53c2\u52a0|\u51fa\u5e2d)(.+?)(?:[\u3002\uff01!\uff0c,\uff1b;]|$)", text)
+    if name_match:
+        name = name_match.group(1).strip()
+    else:
+        name = re.sub(r"^(\u8bf7)?\u63d0\u9192\u6211", "", text)
+        name = re.sub(
+            r"(\u4eca\u5929|\u660e\u5929|\u540e\u5929|\u4e0a\u5348|\u65e9\u4e0a|\u4e2d\u5348|\u4e0b\u5348|\u665a\u4e0a|\d{1,2}(?:\u70b9|\u65f6|:)(?:\d{1,2})?)+",
+            "",
+            name,
+        )
+        name = re.sub(r"^(\u53c2\u52a0|\u51fa\u5e2d|\u5b89\u6392|\u521b\u5efa\u65e5\u7a0b|\u65b0\u5efa\u65e5\u7a0b)", "", name)
+        name = name.strip(" \uff0c,\u3002\uff1b;\uff1a:")
+    return occurrence, (name or "\u4f1a\u8bae\u65e5\u7a0b")[:100]
+
+
+def _create_secretary_schedule_and_reminder(session, current_user, occurrence: datetime, name: str) -> str:
+    """Create the schedule plus one executive-secretary reminder 30 minutes before it."""
+    from sqlmodel import select
+    from app.models.schedule import Schedule
+    from app.models.feishu_push import FeishuPushSubscription
+
+    occurrence_label = occurrence.strftime("%Y年%m月%d日 %H:%M")
+    schedule = Schedule(
+        name=name,
+        description=f"\u7531\u6267\u884c\u79d8\u4e66\u6839\u636e\u98de\u4e66\u6307\u4ee4\u521b\u5efa\uff1a{name}",
+        schedule_date=occurrence.date(),
+        scheduled_at=occurrence,
+        type="normal",
+        creator_id=current_user.id,
+        creator_name=current_user.full_name or current_user.username,
+        source="feishu",
+    )
+    session.add(schedule)
+    session.flush()
+
+    reminder_time = occurrence - timedelta(minutes=30)
+    bot = session.exec(
+        select(FeishuBotConfig).where(
+            FeishuBotConfig.agent_key == "executive_secretary",
+            FeishuBotConfig.is_enabled == True,
+        )
+    ).first()
+    if not bot:
+        session.rollback()
+        return "\u65e5\u7a0b\u672a\u521b\u5efa\uff1a\u6267\u884c\u79d8\u4e66\u672a\u914d\u7f6e\u6216\u672a\u542f\u7528\u3002"
+
+    if reminder_time <= datetime.now():
+        session.commit()
+        return (
+            f"\u65e5\u7a0b\u5df2\u521b\u5efa\uff1a{occurrence_label} {name}\u3002"
+            "\u63d0\u9192\u65f6\u95f4\u5df2\u8fc7\uff0c\u672a\u521b\u5efa\u81ea\u52a8\u63d0\u9192\u3002"
+        )
+
+    subscription = FeishuPushSubscription(
+        user_id=current_user.id,
+        bot_id=bot.id,
+        template_type="schedule_reminder",
+        frequency="custom",
+        cron_expression=(
+            f"{reminder_time.minute} {reminder_time.hour} "
+            f"{reminder_time.day} {reminder_time.month} *"
+        ),
+        target_schedule_id=schedule.id,
+        custom_prompt=f"\u63d0\u9192\u60a8\uff1a{occurrence_label} \u53c2\u52a0{name}",
+    )
+    session.add(subscription)
+    session.commit()
+    return (
+        f"\u65e5\u7a0b\u5df2\u521b\u5efa\uff1a{occurrence_label} {name}\u3002\n"
+        f"\u6267\u884c\u79d8\u4e66\u5c06\u5728 {reminder_time.strftime('%Y年%m月%d日 %H:%M')} \u5411\u60a8\u53d1\u9001\u63d0\u9192\u3002"
+    )
+
+
+def _daily_log_date_from_text(content: str):
+    today = datetime.now().date()
+    if "昨天" in content:
+        return today - timedelta(days=1)
+    if "前天" in content:
+        return today - timedelta(days=2)
+    return today
+
+
+def _find_log_subject_user(session, content: str, current_user):
+    """Find an explicitly named user only; no name means the caller themself."""
+    from sqlmodel import select
+    from app.models.user import User
+
+    users = session.exec(select(User).where(User.is_active == True)).all()
+    names = sorted(
+        (user for user in users if user.full_name and user.full_name in content),
+        key=lambda user: len(user.full_name or ""),
+        reverse=True,
+    )
+    return names[0] if names else current_user
+
+
+def _resolve_daily_log_scope(session, current_user, content: str):
+    """Choose a log scope only from a project explicitly named by the user."""
+    from app.services.daily_log_service import assigned_projects
+
+    text = (content or "").strip()
+    selected_project = next(
+        (project for project in assigned_projects(session, current_user) if project.name and project.name in text),
+        None,
+    )
+    if selected_project:
+        return "project", selected_project.id, selected_project.name
+    return "department", None, None
+
+
+def _upsert_daily_log_draft(session, current_user, content: str = ""):
+    """Store a Feishu log proposal without creating a formal daily log."""
+    from sqlmodel import select
+    from app.models.daily_log import DailyLogDraft
+
+    today = datetime.now().date()
+    draft = session.exec(
+        select(DailyLogDraft).where(DailyLogDraft.user_id == current_user.id)
+    ).first()
+    if draft and draft.draft_date != today:
+        draft.draft_date = today
+        draft.content = ""
+        draft.log_type = "department"
+        draft.project_id = None
+        draft.project_name = None
+
+    proposal = (content or "").strip(" \n：:，,。")
+    if not draft:
+        draft = DailyLogDraft(user_id=current_user.id, draft_date=today)
+
+    if proposal:
+        draft.content = f"{draft.content}\n{proposal}".strip() if draft.content else proposal
+        log_type, project_id, project_name = _resolve_daily_log_scope(
+            session, current_user, draft.content
+        )
+        draft.log_type = log_type
+        draft.project_id = project_id
+        draft.project_name = project_name
+
+    draft.updated_at = datetime.now()
+    session.add(draft)
+    session.commit()
+    session.refresh(draft)
+    return draft
+
+
+def _format_daily_log_draft(session, current_user, draft, include_agenda: bool = True) -> str:
+    from app.services.daily_log_service import format_schedules_for_reminder, today_schedule_items
+
+    agenda = format_schedules_for_reminder(today_schedule_items(session, current_user.id))
+    scope = draft.project_name if draft.log_type == "project" else (current_user.department or "当前部门")
+    proposal = draft.content or "（尚未填写工作内容）"
+    lines = [
+        "我已为您建立今日日志草稿，尚未保存。",
+        f"- 日志范围：{'项目日志' if draft.log_type == 'project' else '部门日志'}｜{scope}",
+        f"- 草稿内容：{proposal}",
+    ]
+    if include_agenda:
+        lines.extend(["", "根据日程信息，您今日的日程主要有：", agenda])
+    lines.extend([
+        "", "请继续补充或修改工作内容；确认无误后，请回复“确认提交”或“确认保存”。",
+        "收到明确确认前，我不会将草稿写入日志库。",
+    ])
+    return "\n".join(lines)
+
+
+def _secretary_save_daily_log(
+    session,
+    current_user,
+    content: str,
+    log_type: str = "department",
+    project_id=None,
+) -> str:
+    """Persist an explicitly confirmed Feishu daily-log draft."""
+    from sqlmodel import select
+    from app.models.daily_log import DailyLog, DailyLogDraft
+    from app.services.daily_log_service import create_daily_log, update_daily_log
+
+    text = (content or "").strip(" \n：:，,。")
+    if not text:
+        return "日志草稿尚未包含工作内容，请先补充后再确认提交。"
+
+    selected_project = session.get(Project, project_id) if log_type == "project" and project_id else None
+    if log_type == "project" and not selected_project:
+        return "日志草稿中的项目已失效，请重新说“我要写日志”后补充项目和工作内容。"
+    try:
+        log = create_daily_log(
+            session=session,
+            current_user=current_user,
+            log_type=log_type,
+            project_id=selected_project.id if selected_project else None,
+            content=text,
+            source="feishu",
+        )
+        outcome = "已完成项目日志填写" if selected_project else "已完成部门日志填写"
+    except ValueError as exc:
+        # Treat a later Feishu update as another entry in today's same log.
+        if "已提交" not in str(exc):
+            return f"日志未能保存：{exc}"
+        stmt = select(DailyLog).where(
+            DailyLog.user_id == current_user.id,
+            DailyLog.log_date == datetime.now().date(),
+            DailyLog.log_type == log_type,
+        )
+        if selected_project:
+            stmt = stmt.where(DailyLog.project_id == selected_project.id)
+        else:
+            stmt = stmt.where(DailyLog.department == current_user.department)
+        existing = session.exec(stmt).first()
+        if not existing:
+            return f"日志未能保存：{exc}"
+        try:
+            log = update_daily_log(session, existing, current_user, f"{existing.content}\n{text}")
+            outcome = "已补充到今日已有日志"
+        except (ValueError, PermissionError) as update_exc:
+            return f"日志未能保存：{update_exc}"
+    except PermissionError as exc:
+        return f"日志未能保存：{exc}"
+
+    draft = session.exec(
+        select(DailyLogDraft).where(DailyLogDraft.user_id == current_user.id)
+    ).first()
+    if draft:
+        session.delete(draft)
+        session.commit()
+    scope = log.project_name if log.log_type == "project" else (log.department or "当前部门")
+    return f"{outcome}。\n- 日期：{log.log_date}\n- 范围：{scope}\n- 内容：{log.content}"
+
+
+def _handle_secretary_daily_log(session, current_user, content: str):
+    """Handle executive-secretary daily-log drafting and permission-aware reads."""
+    from sqlmodel import select
+    from app.models.daily_log import DailyLog, DailyLogDraft
+    from app.services.daily_log_service import (
+        _visible_log_stmt,
+        completion_summary,
+        format_log_list,
+        format_schedules_for_reminder,
+        today_schedule_items,
+    )
+
+    text = (content or "").strip()
+    if not text:
+        return None
+
+    if any(word in text for word in ("先不写日志", "暂不写日志", "不写日志")):
+        draft = session.exec(
+            select(DailyLogDraft).where(DailyLogDraft.user_id == current_user.id)
+        ).first()
+        if draft:
+            session.delete(draft)
+            session.commit()
+        return "好的，已暂不填写今日日志。需要时直接对我说“帮我写日志”即可。"
+
+    log_words = ("日志", "日报")
+    is_log_message = any(word in text for word in log_words)
+    status_words = ("填报情况", "多少人没有填", "多少人未填", "未填报", "未填写", "提交情况")
+    if is_log_message and any(word in text for word in status_words):
+        summary = completion_summary(session, current_user, _daily_log_date_from_text(text))
+        missing = "、".join(user.full_name or user.username for user in summary["missing"]) or "无"
+        return (
+            f"{summary['date']} 日志填报情况：已填写 {summary['submitted']}/{summary['total']} 人。\n"
+            f"未填写：{missing}"
+        )
+
+    view_words = ("查看", "查询", "看一下", "看看")
+    if is_log_message and any(word in text for word in view_words):
+        target_user = _find_log_subject_user(session, text, current_user)
+        target_day = _daily_log_date_from_text(text)
+        logs = session.exec(
+            _visible_log_stmt(session, current_user)
+            .where(DailyLog.user_id == target_user.id, DailyLog.log_date == target_day)
+            .order_by(DailyLog.updated_at.desc())
+        ).all()
+        return format_log_list(logs, f"{target_user.full_name or target_user.username} 在 {target_day} 的日志：")
+
+    draft = session.exec(
+        select(DailyLogDraft).where(DailyLogDraft.user_id == current_user.id)
+    ).first()
+    if draft and draft.draft_date != datetime.now().date():
+        session.delete(draft)
+        session.commit()
+        draft = None
+
+    confirmation_markers = ("确认提交", "确认保存", "确认入库", "提交这份日志", "保存这份日志")
+    normalized = text.strip(" \n：:，,。")
+    is_confirmation = normalized == "确认" or any(marker in normalized for marker in confirmation_markers)
+    if is_confirmation and draft:
+        if not draft.content:
+            return "日志草稿还没有工作内容。请先描述今天完成的事项，我会更新草稿后再请您确认。"
+        return _secretary_save_daily_log(
+            session,
+            current_user,
+            draft.content,
+            log_type=draft.log_type,
+            project_id=draft.project_id,
+        )
+
+    write_markers = (
+        "帮我写今日日志", "帮我写日志", "帮我写日报", "我要写日志", "我想写日志",
+        "我需要写日志", "填写日志", "写今日日志", "写日志", "写日报",
+    )
+    matched_marker = next((marker for marker in write_markers if marker in text), None)
+    if matched_marker:
+        remainder = text.split(matched_marker, 1)[1].strip(" ：:，,。")
+        proposal = "" if remainder in {"日志", "日报", "今日日志"} else remainder
+        draft = _upsert_daily_log_draft(session, current_user, proposal)
+        return _format_daily_log_draft(session, current_user, draft, include_agenda=True)
+
+    if draft and draft.draft_date == datetime.now().date():
+        draft = _upsert_daily_log_draft(session, current_user, text)
+        return _format_daily_log_draft(session, current_user, draft, include_agenda=False)
+    return None
+
+
 def handle_text_message(session, user, content, config, chat_id, union_id="", chat_type="p2p"):
     """Handle text message: sender identity routing + Hermes."""
     from app.services.unified_hermes_service import unified_hermes_chat
@@ -849,6 +1275,44 @@ def handle_text_message(session, user, content, config, chat_id, union_id="", ch
         logger.error("Feishu handler: no valid user | agent=%s", config.agent_key)
         _auto_send(config.app_id, config.app_secret, chat_id,
                    "系统用户配置异常，请联系管理员。")
+        return
+
+    if getattr(calling_user, "agent_access_configured", False) and not is_feishu_admin:
+        try:
+            allowed_agents = set(__import__("json").loads(calling_user.agent_access_json or "[]"))
+        except Exception:
+            allowed_agents = set()
+        if config.agent_key not in allowed_agents:
+            _auto_send(config.app_id, config.app_secret, chat_id,
+                       "您当前权限不足，如需要权限请联系管理员。")
+            return
+
+    if config.agent_key == "executive_secretary":
+        daily_log_reply = _handle_secretary_daily_log(session, calling_user, content)
+        if daily_log_reply is not None:
+            _auto_send(config.app_id, config.app_secret, chat_id, daily_log_reply)
+            return
+
+        creation = _parse_secretary_schedule_request(content)
+        if creation:
+            occurrence, schedule_name = creation
+            _auto_send(
+                config.app_id,
+                config.app_secret,
+                chat_id,
+                _create_secretary_schedule_and_reminder(
+                    session, calling_user, occurrence, schedule_name
+                ),
+            )
+            return
+
+    # The executive secretary queries the schedule system of record directly.
+    # This covers natural phrasing such as "我今天的日程都有什么".
+    if config.agent_key == "executive_secretary" and any(word in content for word in ("日程", "安排", "今天有什么")):
+        from datetime import date
+        from app.services.agent_service import list_my_schedules
+        query_date = date.today().isoformat() if any(marker in content for marker in ("\u4eca\u65e5", "\u4eca\u5929")) else None
+        _auto_send(config.app_id, config.app_secret, chat_id, list_my_schedules(query_date, session, calling_user))
         return
 
     # Progress check intercept

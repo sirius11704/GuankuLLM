@@ -183,7 +183,7 @@ const cardStyle: React.CSSProperties = {
 
 const panelBackground = 'linear-gradient(180deg, #ffffff 0%, #f7faff 100%)';
 
-const TokenUsagePage: React.FC = () => {
+const LegacyTokenUsagePage: React.FC = () => {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
   const [summary, setSummary] = useState<TokenUsageSummary | null>(null);
@@ -1084,5 +1084,12 @@ const TokenUsagePage: React.FC = () => {
     </div>
   );
 };
+
+const TokenUsagePage: React.FC = () => (
+  <Card style={{ maxWidth: 860, margin: '48px auto', textAlign: 'center', borderRadius: 16 }}>
+    <Title level={2}>流量统计暂时停用</Title>
+    <Text type="secondary">该页面预留用于后续商业化运营与结算。当前飞书端的实际 Token 消耗请在 Hermes 中心的“用量统计”查看。</Text>
+  </Card>
+);
 
 export default TokenUsagePage;

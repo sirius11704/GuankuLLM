@@ -684,13 +684,18 @@ def create_task_for_project_by_name(project_name: str, task_name: str, assignee:
     task = Task(
         name=task_name,
         project_id=project.id,
-        assignee_id=assignee_user.id if assignee_user else None,
-        assignee_name=(assignee_user.full_name or assignee_user.username) if assignee_user else (assignee or None),
         start_time=start_dt,
         end_time=end_dt,
         status="Pending",
         is_completed=False
     )
+    try:
+        from app.services.project_assignment_service import assign_task_or_default_reminder
+        assign_task_or_default_reminder(
+            session, task, project, assignee_user.id if assignee_user else None,
+        )
+    except ValueError as exc:
+        return f"无法创建任务：{exc}"
     session.add(task)
     session.commit()
     session.refresh(task)
@@ -916,7 +921,16 @@ def create_manual_knowledge_entry(task_node: str, title: str, content: str, proj
 
 # ─── 日程 & 日志工具 ───
 
-def create_schedule(name: str, schedule_date_str: str, project_name: Optional[str], description: Optional[str], schedule_type: str, session: Session, current_user: User) -> str:
+def create_schedule(
+    name: str,
+    schedule_date_str: str,
+    project_name: Optional[str],
+    description: Optional[str],
+    schedule_type: str,
+    session: Session,
+    current_user: User,
+    scheduled_at: Optional[datetime.datetime] = None,
+) -> str:
     """创建日程（不录入WBS，属于后评价纠错补充）"""
     project_id = None
     resolved_project_name = project_name
@@ -926,9 +940,10 @@ def create_schedule(name: str, schedule_date_str: str, project_name: Optional[st
             project_id = project.id
             resolved_project_name = project.name
 
-    sd = parse_date(schedule_date_str)
+    sd = scheduled_at.date() if scheduled_at else parse_date(schedule_date_str)
     if not sd:
-        sd = date.today()
+        sd = datetime.date.today()
+    occurrence = scheduled_at or datetime.datetime.combine(sd, datetime.time.min)
 
     schedule = Schedule(
         name=name,
@@ -936,6 +951,7 @@ def create_schedule(name: str, schedule_date_str: str, project_name: Optional[st
         project_id=project_id,
         project_name=resolved_project_name,
         schedule_date=sd,
+        scheduled_at=occurrence,
         type=schedule_type or "normal",
         creator_id=current_user.id,
         creator_name=current_user.full_name or current_user.username,
@@ -944,24 +960,35 @@ def create_schedule(name: str, schedule_date_str: str, project_name: Optional[st
     session.add(schedule)
     session.commit()
     session.refresh(schedule)
-    return f"日程已创建。\n- 日程ID：{schedule.id}\n- 名称：{schedule.name}\n- 日期：{sd}\n- 类型：{'项目日程' if schedule_type == 'project' else '普通日程'}\n- 项目：{resolved_project_name or '无'}"
+    return f"日程已创建。\n- 日程ID：{schedule.id}\n- 名称：{schedule.name}\n- 时间：{occurrence.strftime('%Y-%m-%d %H:%M')}\n- 类型：{'项目日程' if schedule_type == 'project' else '普通日程'}\n- 项目：{resolved_project_name or '无'}"
 
 
 def list_my_schedules(date_str: Optional[str], session: Session, current_user: User) -> str:
-    """查询我的日程"""
-    stmt = select(Schedule)
-    if date_str:
-        sd = parse_date(date_str)
-        if sd:
-            stmt = stmt.where(Schedule.schedule_date == sd)
-    stmt = stmt.where(Schedule.creator_id == current_user.id).order_by(Schedule.schedule_date.desc()).limit(20)
-    schedules = session.exec(stmt).all()
-    if not schedules:
-        return "暂无日程安排。"
+    """Query the single personal agenda shared by Feishu, logs and the web."""
+    target_day = parse_date(date_str) if date_str else None
+    if date_str and not target_day:
+        return "未能识别日程日期，请使用“今天”“明天”或具体日期重新查询。"
+    from app.services.daily_log_service import today_schedule_items
+
+    target_day = target_day or datetime.date.today()
+    agenda = today_schedule_items(session, current_user.id, target_day)
+    if not agenda:
+        return f"{target_day.isoformat()} 暂无日程或WBS任务安排。"
     lines = []
-    for s in schedules:
-        lines.append(f"- [ID:{s.id}] {s.schedule_date} | {s.name} | {'项目日程' if s.type == 'project' else '普通日程'} | {s.project_name or '无项目'}")
-    return "您的日程列表：\n" + "\n".join(lines)
+    for item in agenda:
+        time_label = item.scheduled_at.strftime("%H:%M") if item.scheduled_at else "全天"
+        source_label = "WBS任务" if item.source == "wbs" else (
+            "项目日程" if item.schedule_type == "project" else "普通日程"
+        )
+        reminder_label = (
+            f" | 提醒对象：{item.reminder_user_name}"
+            if item.source == "wbs" and item.reminder_user_name else ""
+        )
+        lines.append(
+            f"- [{source_label} ID:{item.id}] {target_day} {time_label} | "
+            f"{item.name} | {item.project_name or '无项目'}{reminder_label}"
+        )
+    return f"您 {target_day.isoformat()} 的日程与WBS任务：\n" + "\n".join(lines)
 
 
 def write_daily_log(project_name: str, content: str, session: Session, current_user: User) -> str:

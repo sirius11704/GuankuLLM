@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Link, useLocation, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate, Navigate } from 'react-router-dom';
 import {
   Layout,
   Menu,
@@ -30,12 +30,13 @@ import {
   MenuOutlined,
   ReadOutlined,
   RobotOutlined,
-  FolderOutlined,
   LinkOutlined,
   ScheduleOutlined,
   HomeOutlined,
   TeamOutlined,
   BellOutlined,
+  FolderOutlined,
+  KeyOutlined,
 } from '@ant-design/icons';
 import client from './api/client';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -49,12 +50,14 @@ import TokenUsagePage from './components/TokenUsagePage';
 import HermesControl from './components/HermesControl';
 import HermesMonitor from './components/HermesMonitor';
 import Login from './components/Login';
+import ForcePasswordChange from './components/ForcePasswordChange';
+import OnboardingForm from './components/OnboardingForm';
 import Dashboard from './components/Dashboard';
 import Workspace from './components/Workspace';
-import PersonnelManagement from './components/PersonnelManagement';
+import PersonnelManagement from './components/PersonnelDirectory';
 import TrainingSystem from './components/TrainingSystem';
+import DocumentGovernance from './components/DocumentGovernance';
 import MyFiles from './components/MyFiles';
-import FileManagement from './components/FileManagement';
 import FeishuPushSubscriptions from './components/FeishuPushSubscriptions';
 import { UserProvider, useUser, UserRole, ROLE_LABELS } from './context/UserContext';
 import AIAssistant from './components/AIAssistant';
@@ -68,6 +71,7 @@ const SIDEBAR_WIDTH = 248;
 
 const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
+  const navigate = useNavigate();
   const { currentUserRole, user, isAuthenticated, logout } = useUser();
   const [isPasswordModalOpen, setIsPasswordModalOpen] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
@@ -75,8 +79,15 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const screens = useBreakpoint();
   const isMobile = !screens.lg;
 
+  if (location.pathname.startsWith('/onboarding/')) {
+    return <>{children}</>;
+  }
+
   if (!isAuthenticated) {
     return <Login />;
+  }
+  if (user?.must_change_password) {
+    return <ForcePasswordChange />;
   }
 
   const handlePasswordChange = async (values: Record<string, string>) => {
@@ -100,6 +111,8 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       case '/risk': return '5';
       case '/evaluation': return '6';
       case '/training': return '9';
+      case '/my-files': return 'my-files';
+      case '/document-governance': return 'document-governance';
       case '/token-usage': return '8';
       case '/hermes-monitor': return 'hermes-monitor';
       case '/hermes-control': return 'hermes-control';
@@ -168,15 +181,15 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const userMenuItems = [
     {
       key: 'my-files', icon: <FolderOutlined />, label: '我的文件',
-      onClick: () => window.location.href = '/my-files',
+      onClick: () => navigate('/my-files'),
     },
     ...(isAdmin ? [
       {
-        key: 'file-management', icon: <FolderOutlined />, label: '文件管理',
-        onClick: () => window.location.href = '/file-management',
+        key: 'document-governance', icon: <KeyOutlined />, label: '文号管理',
+        onClick: () => navigate('/document-governance'),
       },
     ] : []),
-    { key: 'feishu-push', icon: <BellOutlined />, label: '飞书推送', onClick: () => window.location.href = '/feishu-push' },
+    { key: 'feishu-push', icon: <BellOutlined />, label: '飞书推送', onClick: () => navigate('/feishu-push') },
     { key: 'password', icon: <LockOutlined />, label: '修改密码', onClick: () => setIsPasswordModalOpen(true) },
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', onClick: logout },
   ];
@@ -456,6 +469,11 @@ const HomeRedirect: React.FC = () => {
   return <Navigate to="/workspace" replace />;
 };
 
+const AdminOnly: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { currentUserRole } = useUser();
+  return currentUserRole === UserRole.ADMIN ? <>{children}</> : <Navigate to="/workspace" replace />;
+};
+
 const App: React.FC = () => {
   return (
     <UserProvider>
@@ -463,6 +481,7 @@ const App: React.FC = () => {
         <MainLayout>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/onboarding/:token" element={<OnboardingForm />} />
             <Route path="/" element={<HomeRedirect />} />
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/workspace" element={<Workspace />} />
@@ -474,7 +493,7 @@ const App: React.FC = () => {
             <Route path="/evaluation" element={<PostEvaluation />} />
             <Route path="/training" element={<TrainingSystem />} />
             <Route path="/my-files" element={<MyFiles />} />
-            <Route path="/file-management" element={<FileManagement />} />
+            <Route path="/document-governance" element={<AdminOnly><DocumentGovernance /></AdminOnly>} />
             <Route path="/feishu-push" element={<FeishuPushSubscriptions />} />
             <Route path="/token-usage" element={<TokenUsagePage />} />
             <Route path="/hermes-control" element={<HermesControl />} />

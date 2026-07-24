@@ -122,6 +122,132 @@ def _migrate_personnel_feishu(cursor) -> None:
     _add_column_if_missing(cursor, "personnel", "feishu_union_id", "feishu_union_id VARCHAR")
 
 
+def _migrate_user_directory(cursor) -> None:
+    """Add the personnel-profile fields to the canonical system user table."""
+    if not _table_exists(cursor, "user"):
+        return
+    _add_column_if_missing(cursor, "user", "department", "department VARCHAR")
+    _add_column_if_missing(cursor, "user", "gender", "gender VARCHAR")
+    _add_column_if_missing(cursor, "user", "age", "age INTEGER")
+    _add_column_if_missing(cursor, "user", "personnel_status", "personnel_status VARCHAR DEFAULT '在岗'")
+    _add_column_if_missing(cursor, "user", "must_change_password", "must_change_password BOOLEAN NOT NULL DEFAULT 0")
+    _add_column_if_missing(cursor, "user", "agent_access_json", "agent_access_json VARCHAR NOT NULL DEFAULT '[]'")
+    _add_column_if_missing(cursor, "user", "agent_access_configured", "agent_access_configured BOOLEAN NOT NULL DEFAULT 0")
+    _add_column_if_missing(cursor, "user", "profile_json", "profile_json VARCHAR NOT NULL DEFAULT '{}'")
+    _add_column_if_missing(cursor, "user", "profile_editors_json", "profile_editors_json VARCHAR NOT NULL DEFAULT '[]'")
+    _add_column_if_missing(cursor, "user", "departed_at", "departed_at DATETIME")
+    _add_column_if_missing(cursor, "user", "last_login_at", "last_login_at DATETIME")
+    if _table_exists(cursor, "personnel"):
+        cursor.execute("""
+            UPDATE user
+            SET department = COALESCE(NULLIF(department, ''), (SELECT p.department FROM personnel p WHERE p.system_user_id = user.id)),
+                gender = COALESCE(NULLIF(gender, ''), (SELECT p.gender FROM personnel p WHERE p.system_user_id = user.id)),
+                age = COALESCE(age, (SELECT p.age FROM personnel p WHERE p.system_user_id = user.id)),
+                title = COALESCE(NULLIF(title, ''), (SELECT p.titles FROM personnel p WHERE p.system_user_id = user.id)),
+                certificates = COALESCE(NULLIF(certificates, ''), (SELECT p.qualifications FROM personnel p WHERE p.system_user_id = user.id)),
+                personnel_status = COALESCE(NULLIF(personnel_status, ''), (SELECT p.status FROM personnel p WHERE p.system_user_id = user.id), '在岗')
+            WHERE EXISTS (SELECT 1 FROM personnel p WHERE p.system_user_id = user.id)
+        """)
+
+
+def _migrate_schedule_precision(cursor) -> None:
+    """Add a precise timestamp while retaining date-only schedule history."""
+    if not _table_exists(cursor, "schedule"):
+        return
+    _add_column_if_missing(cursor, "schedule", "scheduled_at", "scheduled_at DATETIME")
+    cursor.execute(
+        """
+        UPDATE schedule
+        SET scheduled_at = schedule_date || ' 00:00:00'
+        WHERE scheduled_at IS NULL AND schedule_date IS NOT NULL
+        """
+    )
+
+
+def _migrate_feishu_targeted_reminder(cursor) -> None:
+    """Allow a one-shot Feishu reminder to identify its exact schedule."""
+    if not _table_exists(cursor, "feishu_push_subscription"):
+        return
+    _add_column_if_missing(
+        cursor,
+        "feishu_push_subscription",
+        "target_schedule_id",
+        "target_schedule_id INTEGER",
+    )
+
+
+def _migrate_daily_log_schema(cursor) -> None:
+    """Keep future daily-log deployments backward compatible with existing DBs."""
+    if not _table_exists(cursor, "daily_log"):
+        return
+    _add_column_if_missing(cursor, "daily_log", "source", "source VARCHAR NOT NULL DEFAULT 'web'")
+    _add_column_if_missing(cursor, "daily_log", "updated_at", "updated_at DATETIME")
+    cursor.execute(
+        "UPDATE daily_log SET updated_at = COALESCE(updated_at, created_at) WHERE updated_at IS NULL"
+    )
+    if not _table_exists(cursor, "daily_log_draft"):
+        return
+    _add_column_if_missing(cursor, "daily_log_draft", "content", "content TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(cursor, "daily_log_draft", "log_type", "log_type VARCHAR NOT NULL DEFAULT 'department'")
+    _add_column_if_missing(cursor, "daily_log_draft", "project_id", "project_id INTEGER")
+    _add_column_if_missing(cursor, "daily_log_draft", "project_name", "project_name VARCHAR")
+
+
+def _migrate_wbs_task_reminders(cursor) -> None:
+    """Add an explicit WBS reminder recipient and backfill existing tasks."""
+    if not _table_exists(cursor, "task"):
+        return
+    _add_column_if_missing(cursor, "task", "reminder_user_id", "reminder_user_id INTEGER")
+    _add_column_if_missing(cursor, "task", "reminder_user_name", "reminder_user_name VARCHAR")
+    cursor.execute(
+        """
+        UPDATE task
+        SET reminder_user_id = assignee_id,
+            reminder_user_name = COALESCE(NULLIF(assignee_name, ''),
+                (SELECT COALESCE(NULLIF(full_name, ''), username) FROM user WHERE user.id = task.assignee_id))
+        WHERE assignee_id IS NOT NULL AND reminder_user_id IS NULL
+        """
+    )
+    cursor.execute(
+        """
+        UPDATE task
+        SET reminder_user_id = (SELECT manager_id FROM project WHERE project.id = task.project_id),
+            reminder_user_name = COALESCE(
+                (SELECT COALESCE(NULLIF(full_name, ''), username)
+                 FROM user WHERE user.id = (SELECT manager_id FROM project WHERE project.id = task.project_id)),
+                (SELECT manager_name FROM project WHERE project.id = task.project_id))
+        WHERE assignee_id IS NULL AND reminder_user_id IS NULL
+        """
+    )
+
+
+def _migrate_generated_file_reviews(cursor) -> None:
+    """Persist the mandatory internal risk/quality audit with each artifact."""
+    if not _table_exists(cursor, "generatedfile"):
+        return
+    _add_column_if_missing(cursor, "generatedfile", "review_status", "review_status VARCHAR NOT NULL DEFAULT 'not_required'")
+    _add_column_if_missing(cursor, "generatedfile", "risk_review", "risk_review TEXT")
+    _add_column_if_missing(cursor, "generatedfile", "quality_review", "quality_review TEXT")
+    _add_column_if_missing(cursor, "generatedfile", "reviewed_at", "reviewed_at DATETIME")
+
+
+def _migrate_document_governance(cursor) -> None:
+    """Add governance metadata without discarding the historical file archive."""
+    if _table_exists(cursor, "generatedfile"):
+        _add_column_if_missing(cursor, "generatedfile", "agent_key", "agent_key VARCHAR NOT NULL DEFAULT ''")
+        _add_column_if_missing(cursor, "generatedfile", "document_number_id", "document_number_id INTEGER")
+        _add_column_if_missing(cursor, "generatedfile", "format_template_id", "format_template_id INTEGER")
+        _add_column_if_missing(cursor, "generatedfile", "is_official_document", "is_official_document BOOLEAN NOT NULL DEFAULT 0")
+    if _table_exists(cursor, "formattemplate"):
+        _add_column_if_missing(cursor, "formattemplate", "scope_level", "scope_level VARCHAR NOT NULL DEFAULT 'company'")
+        _add_column_if_missing(cursor, "formattemplate", "department", "department VARCHAR")
+        _add_column_if_missing(cursor, "formattemplate", "project_id", "project_id INTEGER")
+        _add_column_if_missing(cursor, "formattemplate", "is_department_open", "is_department_open BOOLEAN NOT NULL DEFAULT 1")
+        _add_column_if_missing(cursor, "formattemplate", "template_path", "template_path VARCHAR")
+        _add_column_if_missing(cursor, "formattemplate", "original_filename", "original_filename VARCHAR")
+        _add_column_if_missing(cursor, "formattemplate", "auto_captured", "auto_captured BOOLEAN NOT NULL DEFAULT 0")
+
+
 def _migrate_training_material(cursor: sqlite3.Cursor) -> None:
     if not _table_exists(cursor, "trainingmaterial"):
         return
@@ -291,6 +417,13 @@ def migrate_legacy_training_schema() -> None:
         cursor = conn.cursor()
         _migrate_training_exam(cursor)
         _migrate_personnel_feishu(cursor)
+        _migrate_user_directory(cursor)
+        _migrate_schedule_precision(cursor)
+        _migrate_feishu_targeted_reminder(cursor)
+        _migrate_daily_log_schema(cursor)
+        _migrate_wbs_task_reminders(cursor)
+        _migrate_generated_file_reviews(cursor)
+        _migrate_document_governance(cursor)
         _migrate_training_material(cursor)
         _migrate_training_question(cursor)
         conn.commit()

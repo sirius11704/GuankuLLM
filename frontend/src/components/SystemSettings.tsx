@@ -2,9 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Tabs, Form, Input, Button, Select, message, Card, Table, Tag, Typography, Space, Alert, Pagination, Empty, Switch, Divider } from 'antd';
 import { SettingOutlined, TeamOutlined, MonitorOutlined, SaveOutlined, FileTextOutlined, KeyOutlined } from '@ant-design/icons';
 import client from '../api/client';
-import UserManagement from './UserManagement';
 import dayjs from 'dayjs';
 import ReactMarkdown from 'react-markdown';
+import OnboardingManagement from './OnboardingManagement';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -233,7 +233,12 @@ const SystemSettings: React.FC = () => {
         {
             key: '2',
             label: <span><TeamOutlined />用户管理</span>,
-            children: <UserManagement />
+            children: <Alert type="info" showIcon message="用户管理已统一到人员管理" description="账号、真实姓名、飞书绑定与项目职责现在由“人员管理”统一维护，避免出现多套用户信息。" />
+        },
+        {
+            key: 'onboarding',
+            label: <span><TeamOutlined />飞书入职开户</span>,
+            children: <OnboardingManagement />,
         },
         {
             key: '3',

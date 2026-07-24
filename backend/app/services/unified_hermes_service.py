@@ -112,7 +112,19 @@ def check_long_task(task_id: str) -> dict:
     }
 
 
-def _register_long_task(result, session, user, agent_key, channel, full_prompt, feishu_user_tag="", ppt_expected_index=None) -> str:
+def _register_long_task(
+    result,
+    session,
+    user,
+    agent_key,
+    channel,
+    full_prompt,
+    feishu_user_tag="",
+    ppt_expected_index=None,
+    ppt_delivery_started_at=None,
+    governance_session_id=None,
+    governance_source_request=None,
+) -> str:
     """注册长任务：超时不断进程，后台线程通过 output_queue 等待结果。返回 placeholder 回复。"""
     task_id = _generate_task_id()
     start = _time.time()
@@ -144,10 +156,31 @@ def _register_long_task(result, session, user, agent_key, channel, full_prompt, 
             reply = "任务处理异常：" + str(e)[:200]
 
         if ppt_expected_index is not None:
-            reply = finalize_ppt_delivery(reply, expected_index=ppt_expected_index)
+            reply = finalize_ppt_delivery(
+                reply,
+                expected_index=ppt_expected_index,
+                task_started_at=ppt_delivery_started_at,
+            )
 
         # Token 记录
         _safe_record_token(session, user, full_prompt, reply, agent_key, feishu_user_tag)
+        # Long-running tasks must pass through the same deliverable gate as
+        # immediate replies; otherwise a completed report could bypass the
+        # mandatory risk/quality audit merely because it took longer than 90s.
+        generated_file = _auto_save_generated_file(
+            session, user, governance_source_request or full_prompt, reply, agent_key
+        )
+        if agent_key == "executive_secretary" and governance_session_id and generated_file is None:
+            try:
+                from app.services.document_governance_service import SecretaryDocumentWorkflow
+
+                retry_reply = SecretaryDocumentWorkflow.mark_generation_unfulfilled(
+                    session, user, governance_session_id
+                )
+                if retry_reply:
+                    reply = retry_reply
+            except Exception:
+                logger.exception("Document-governance long-task recovery failed | user=%s", user.id)
         # 保存对话
         if channel != "feishu":
             _save_conversation(user.id, user.username, channel, agent_key, full_prompt, reply)
@@ -226,7 +259,7 @@ COMPACT_RULES = (
     "2.创建/删除/修改→需用户明确确认；"
     "3.不确定→先问清楚再操作，勿猜测；"
     "4.回复简洁、中文、优先引用知识库给出专业建议；"
-    "5.生成文档/海报/报告等文件时，必须写入文件并用 FILE_WRITTEN: 标注路径；"
+    "5.生成文件时，严格遵守下方【文件生成权限】的格式和交付规则；"
     "6.【上下文铁律】你就是你，只用自己的对话历史。"
     "上下文中不包含其他 Agent 的消息——你看不到它们，也不应该假设它们存在。"
     "7.【文件铁律】修改文件时，只能打开用户直接发给你的文件。"
@@ -374,6 +407,14 @@ MCP_HINT_SECRETARY = (
 # Replace the legacy two-round/link-based secretary hint above.  Keeping the
 # assignment here makes the effective runtime prompt unambiguous even for
 # deployments that still carry the historical text for audit purposes.
+# Replace the historical generic file hint.  It claimed every agent could
+# create arbitrary files, which is incompatible with document governance.
+MCP_HINT_CONTENT = (
+    "【非执行秘书交付规则】如需生成文件，只能写入 .md；不要输出 FILE_WRITTEN 标记，"
+    "也不要写入系统文件库。公文或正式文书必须交付 Markdown 草稿并提示转发给执行秘书。\n"
+    "【文件隔离】只可打开用户在当前会话直接提供的文件，禁止读取其他 Agent 的产出。"
+)
+
 MCP_HINT_SECRETARY = (
     "【执行秘书 PPT 生成】使用 /root/.hermes/skills/dashi-ppt/ 和其 project 运行时。\n"
     "收到 PPT 请求后，若用户尚未指定主题，必须先展示 theme01-theme12 主题菜单并等待用户选择，不得开始生成。\n"
@@ -406,6 +447,20 @@ MCP_HINT_ORCHESTRATOR = (
 )
 
 MCP_HINT = MCP_HINT_CONTENT
+
+NON_SECRETARY_FILE_POLICY = (
+    "【文件生成权限（最高优先级）】你不是执行秘书。你只能生成 Markdown（.md）文件；"
+    "严禁生成或声称生成 doc、docx、xls、xlsx、ppt、pptx、html、pdf 等文件。\n"
+    "若用户要求公文、红头文件、通知、函件或其他正式文书：先生成内容完整的 .md 文件，"
+    "并明确提醒用户：如需公文格式，请将该 md 文件转发给执行秘书，由执行秘书按文号和格式库生成。\n"
+    "生成的 .md 仅用于当前对话交付，不会进入系统文件库；不要使用其他 Agent 的文件作为输入。"
+)
+
+SECRETARY_FILE_POLICY = (
+    "【执行秘书文件权限（最高优先级）】只有你可以交付 doc、docx、xls、xlsx 文件；"
+    "PPT 只能按 dashi-ppt skill 生成 HTML 的 index.html。不得交付 pptx 或其他格式。\n"
+    "任何正式公文必须服从系统注入的文号和格式库要求；未经系统明确授权不得自行编造红头、文号或格式。"
+)
 
 # ── 管理员快捷指令 ──
 ADMIN_COMMANDS = {
@@ -469,6 +524,29 @@ def unified_hermes_chat(
     """
     # ── 1. 轻量系统提示（只传身份，不传 KB/历史/偏好） ──
     context_parts = []
+    effective_message = message
+    governance_generation_session_id = None
+    governance_source_request = message
+    # A formal document is a governed workflow, not a best-effort prompt.
+    # Keep the questions deterministic so the secretary cannot skip number
+    # selection or invent an unauthorized document number.
+    if agent_key == "executive_secretary" and channel != "admin":
+        try:
+            from app.services.document_governance_service import SecretaryDocumentWorkflow
+
+            governance = SecretaryDocumentWorkflow.preflight(session, user, message, project_id)
+            if governance and governance.get("reply"):
+                reply = governance["reply"]
+                if not skip_persistence:
+                    _save_conversation(user.id, user.username, channel, agent_key, message, reply)
+                return reply
+            if governance and governance.get("generation"):
+                effective_message = governance["generation"]["message"]
+                governance_generation_session_id = governance["generation"].get("session_id")
+                governance_source_request = governance["generation"].get("source_request") or message
+        except Exception:
+            logger.exception("Document-governance preflight failed | user=%s", user.id)
+            return "公文文号流程暂时不可用，请稍后重试或联系管理员。"
     ppt_intent = agent_key == "executive_secretary" and bool(
         re.search(r"(?i)ppt|powerpoint|演示文稿|幻灯片", message)
     )
@@ -485,10 +563,12 @@ def unified_hermes_chat(
     )
     ppt_generate_now = ppt_request and (theme_selected or delegated_theme)
     ppt_expected_index = None
+    ppt_delivery_started_at = None
     if ppt_generate_now:
         request_id = _uuid.uuid4().hex[:12]
         request_root = Path("/var/www/GuankuLLM/backend/output") / f"ppt_{user.id}_{request_id}"
         ppt_expected_index = request_root / "ppt" / "index.html"
+        ppt_delivery_started_at = _time.time()
 
     scope_token = issue_execution_scope(user.id, agent_key)
     identity = "【系统】用户ID={}, 名称={}, 角色={}, Agent={}, 渠道={}".format(
@@ -548,6 +628,7 @@ def unified_hermes_chat(
     # MCP 提示 — 按 Agent 类型分发
     if channel != "admin":
         if agent_key == "executive_secretary":
+            context_parts.append(SECRETARY_FILE_POLICY)
             context_parts.append(MCP_HINT_SECRETARY)
             if ppt_request and not ppt_generate_now:
                 context_parts.append(PPT_THEME_CHOICE_RULES)
@@ -561,8 +642,10 @@ def unified_hermes_chat(
                     f"最终 FILE_WRITTEN: {ppt_expected_index}"
                 )
         elif agent_key == "orchestrator":
+            context_parts.append(NON_SECRETARY_FILE_POLICY)
             context_parts.append(MCP_HINT_ORCHESTRATOR)
         else:
+            context_parts.append(NON_SECRETARY_FILE_POLICY)
             context_parts.append(MCP_HINT_CONTENT)
 
     # 附加系统提示
@@ -593,17 +676,17 @@ def unified_hermes_chat(
     MAX_MESSAGE_CHARS = 50000  # ~12.5K tokens，远在 DeepSeek 128K 限制内
 
     full_prompt = "\n".join(context_parts)
-    if len(message) > MAX_MESSAGE_CHARS:
-        truncated = message[:MAX_MESSAGE_CHARS]
+    if len(effective_message) > MAX_MESSAGE_CHARS:
+        truncated = effective_message[:MAX_MESSAGE_CHARS]
         logger.warning(
             "Message truncated | original=%d chars → %d chars | user=%s agent=%s",
-            len(message), MAX_MESSAGE_CHARS, user.username, agent_key,
+            len(effective_message), MAX_MESSAGE_CHARS, user.username, agent_key,
         )
         full_prompt += "\n\n【用户消息（内容过长，已截断前{}字）】\n{}".format(
             MAX_MESSAGE_CHARS, truncated)
         full_prompt += "\n\n[系统提示：以上用户消息因过长已截断，请基于已有内容分析回复]"
     else:
-        full_prompt += "\n\n【用户消息】\n{}".format(message)
+        full_prompt += "\n\n【用户消息】\n{}".format(effective_message)
 
     # ── 3. 调用 Hermes ──
     effective_timeout = timeout or 90
@@ -619,7 +702,13 @@ def unified_hermes_chat(
         full_prompt,
         initial_timeout=initial_to,
         extended_timeout=extended_to,
-        log_context={"caller": "unified_hermes", "agent_key": agent_key, "channel": channel},
+        log_context={
+            "caller": user.full_name or user.username,
+            "username": user.username,
+            "system_user_id": user.id,
+            "agent_key": agent_key,
+            "channel": channel,
+        },
     )
 
     # ── 4. 提取回复 ──
@@ -632,6 +721,9 @@ def unified_hermes_chat(
             result, session, user, agent_key, channel, full_prompt,
             feishu_user_tag=feishu_user_tag,
             ppt_expected_index=ppt_expected_index,
+            ppt_delivery_started_at=ppt_delivery_started_at,
+            governance_session_id=governance_generation_session_id,
+            governance_source_request=governance_source_request,
         )
     elif result.error_type == "not_found":
         reply = "AI 引擎未启动，请联系管理员。"
@@ -639,7 +731,11 @@ def unified_hermes_chat(
         reply = "AI 引擎处理异常（{}），请稍后重试。".format(result.error_type or "未知错误")
 
     if ppt_expected_index is not None and not result.pending:
-        reply = finalize_ppt_delivery(reply, expected_index=ppt_expected_index)
+        reply = finalize_ppt_delivery(
+            reply,
+            expected_index=ppt_expected_index,
+            task_started_at=ppt_delivery_started_at,
+        )
 
     logger.info("Unified Hermes chat DONE | user=%s reply_len=%d", user.username, len(reply))
 
@@ -648,7 +744,25 @@ def unified_hermes_chat(
 
     # ── 6. 文件自动保存 ──
     if not skip_persistence:
-        _auto_save_generated_file(session, user, message, reply, agent_key)
+        generated_file = _auto_save_generated_file(
+            session, user, governance_source_request, reply, agent_key
+        )
+        if (
+            agent_key == "executive_secretary"
+            and governance_generation_session_id
+            and not result.pending
+            and generated_file is None
+        ):
+            try:
+                from app.services.document_governance_service import SecretaryDocumentWorkflow
+
+                retry_reply = SecretaryDocumentWorkflow.mark_generation_unfulfilled(
+                    session, user, governance_generation_session_id
+                )
+                if retry_reply:
+                    reply = retry_reply
+            except Exception:
+                logger.exception("Document-governance generation recovery failed | user=%s", user.id)
 
     # ── 7. 对话保存 + 偏好学习 ──
     if not skip_persistence:
@@ -1079,55 +1193,40 @@ def _safe_record_token(session, user, prompt, reply, agent_key, feishu_user_tag=
 
 
 def _auto_save_generated_file(session, user, msg, reply, agent_key):
-    """Hermes 回复自动保存到「我的文件」。"""
+    """Persist only governed executive-secretary file deliveries."""
     import re as _re
     try:
-        from app.models.generated_file import GeneratedFile
-        is_file = False
-        generated_path = None
-        generated_format = None
-        file_match = _re.search(r"FILE_WRITTEN:\s*(.+)", reply)
-        if file_match:
-            file_path = file_match.group(1).strip()
-            import os as _os
-            if _os.path.isfile(file_path):
-                is_file = True
-                generated_path = file_path
-                ext = _os.path.splitext(file_path)[1].lower().lstrip(".")
-                generated_format = ext
-        if not is_file:
-            FILE_KW = [
-                "会议纪要", "会议记录", "纪要", "报告", "月报", "周报",
-                "公函", "通知", "总结报告", "规划大纲", "方案", "可行性",
-                "纪要如下", "会议议定", "会议强调", "会议决定",
-                "一、", "二、", "三、", "四、", "五、",
-                "第一章", "第二章", "落款", "日期", "署名",
-                "会议时间", "会议地点", "参会人员", "主持人", "记录人",
-                "工作总结", "工作计划", "进展情况", "存在问题", "下步计划",
-            ]
-            kw_hits = sum(1 for kw in FILE_KW if kw in reply)
-            is_file = len(reply) >= 200 and kw_hits >= 2
-        if not is_file:
-            return
-        title = msg[:80].replace("\n", " ").strip()
-        for prefix in ["请", "帮我", "帮我用", "帮我写", "请结合", "根据", "按照", "生成"]:
-            if title.startswith(prefix):
-                title = title[len(prefix):].strip()
-        if len(title) > 60:
-            title = title[:57] + "..."
-        if not title:
-            title = "AI 生成文档"
-        gf = GeneratedFile(
-            user_id=user.id, title=title, content_text=reply,
-            source_module="hermes_file" if generated_path else "hermes",
-            generated_path=generated_path, generated_format=generated_format,
+        from app.services.generated_file_service import GeneratedFileService
+        if agent_key != "executive_secretary":
+            return None
+        file_match = _re.search(r"(?m)^\s*FILE_WRITTEN:\s*([^\s\r\n,。，]+)", reply or "")
+        if not file_match:
+            return None
+        generated_path = file_match.group(1).strip("`").rstrip("。，,.")
+        import os as _os
+        if not _os.path.isfile(generated_path):
+            return None
+        gf = GeneratedFileService.auto_save(
+            user_id=user.id,
+            title=_os.path.basename(generated_path),
+            content_text="",
+            source_module="executive_secretary_delivery",
+            generated_path=generated_path,
+            generated_format=_os.path.splitext(generated_path)[1].lower().lstrip("."),
+            agent_key=agent_key,
         )
-        session.add(gf)
-        session.commit()
-        session.refresh(gf)
-        logger.info("GeneratedFile saved | user=%s id=%d title=%s", user.username, gf.id, title[:40])
+        if gf:
+            from app.services.document_governance_service import SecretaryDocumentWorkflow
+
+            SecretaryDocumentWorkflow.register_delivery(session, user, gf, reply)
+            logger.info(
+                "GeneratedFile reviewed and saved | user=%s id=%d status=%s title=%s",
+                user.username, gf.id, gf.review_status, gf.title[:40],
+            )
+        return gf
     except Exception as e:
         logger.error("auto_save_generated_file FAILED | user=%s error=%s", user.username, str(e)[:200])
+        return None
 
 
 def _save_conversation(user_id, username, channel, agent_key, msg, reply):

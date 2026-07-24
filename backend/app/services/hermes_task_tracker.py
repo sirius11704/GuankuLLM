@@ -99,7 +99,7 @@ class HermesTaskTracker:
 
     # ── 任务生命周期 ──
 
-    def start_task(self, prompt: str, timeout: int, caller: str = "") -> str:
+    def start_task(self, prompt: str, timeout: int, caller: str = "", metadata: Optional[dict] = None) -> str:
         """注册一个即将开始的任务，返回 task_id"""
         task_id = uuid.uuid4().hex[:8]
         summary = prompt[:80].replace("\n", " ").strip()
@@ -118,6 +118,8 @@ class HermesTaskTracker:
             "output_len": 0,
             "worker_pid": os.getpid(),
         }
+        if metadata:
+            task.update({key: value for key, value in metadata.items() if value not in (None, "")})
 
         with self._thread_lock:
             fd = _file_lock()
@@ -272,6 +274,26 @@ class HermesTaskTracker:
             "is_busy": state.get("running") is not None,
             "is_healthy": bool(version) or (health is not None and health.get("ok", False)),
         }
+
+    def active_tasks(self) -> list[dict]:
+        """Compatibility view consumed by the administrator operations API."""
+        snapshot = self.snapshot()
+        running = snapshot.get("running")
+        if not running:
+            return []
+        started_at = running.get("started_at")
+        elapsed_sec = 0.0
+        if started_at:
+            try:
+                elapsed_sec = max((datetime.now() - datetime.fromisoformat(started_at)).total_seconds(), 0.0)
+            except (TypeError, ValueError):
+                pass
+        return [{
+            **running,
+            "id": running.get("task_id", ""),
+            "prompt": running.get("prompt_summary", ""),
+            "elapsed_sec": elapsed_sec,
+        }]
 
 
 # 全局单例

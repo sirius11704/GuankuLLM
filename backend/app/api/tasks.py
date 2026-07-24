@@ -3,33 +3,49 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 from app.database import get_session
-from app.models.project import Task, TaskRead, TaskUpdate
-from app.models.user import User
+from app.models.project import Project, Task, TaskRead, TaskUpdate
+from app.models.user import User, UserRole
+from app.api import deps
+from app.services.project_assignment_service import assign_task_or_default_reminder
 
 router = APIRouter()
 
+
+def _require_task_write_access(session: Session, task: Task, current_user: User) -> Project:
+    project = session.get(Project, task.project_id) if task.project_id else None
+    if not project:
+        raise HTTPException(status_code=404, detail="Task project not found")
+    if current_user.role != UserRole.ADMIN and project.manager_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the appointed project manager may modify this WBS task")
+    return project
+
 @router.patch("/{task_id}", response_model=TaskRead)
-def update_task(task_id: int, task_update: TaskUpdate, session: Session = Depends(get_session)):
+def update_task(
+    task_id: int,
+    task_update: TaskUpdate,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)),
+):
     db_task = session.get(Task, task_id)
     if not db_task:
         raise HTTPException(status_code=404, detail="Task not found")
+    project = _require_task_write_access(session, db_task, current_user)
     
     # Check if end_time is changing
     old_end_time = db_task.end_time
     
     task_data = task_update.dict(exclude_unset=True)
     
-    # Handle assignee_id update to sync assignee_name
+    # Only explicitly staffed project members can own a WBS task.  If the
+    # assignee is cleared, the appointed project manager becomes its reminder
+    # recipient instead of an untracked user.
     if "assignee_id" in task_data:
-        assignee_id = task_data["assignee_id"]
-        if assignee_id:
-            user = session.get(User, assignee_id)
-            if user:
-                db_task.assignee_name = user.full_name
-            else:
-                pass
-        else:
-            db_task.assignee_name = None
+        try:
+            assign_task_or_default_reminder(session, db_task, project, task_data.pop("assignee_id"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    # Never trust a client-supplied display name for an accountable person.
+    task_data.pop("assignee_name", None)
 
     # Sync status and is_completed
     if "is_completed" in task_data:
@@ -96,10 +112,15 @@ def update_task(task_id: int, task_update: TaskUpdate, session: Session = Depend
     return db_task
 
 @router.delete("/{task_id}")
-def delete_task(task_id: int, session: Session = Depends(get_session)):
+def delete_task(
+    task_id: int,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(deps.require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER)),
+):
     db_task = session.get(Task, task_id)
     if not db_task:
         raise HTTPException(status_code=404, detail="Task not found")
+    _require_task_write_access(session, db_task, current_user)
     session.delete(db_task)
     session.commit()
     return {"ok": True}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Card, Tabs, Button, Table, Tag, Timeline, List, Form, Input, DatePicker, message, Row, Col, Statistic, Alert, Spin, Divider, Select, Modal, Upload, Popconfirm, Space, Avatar, Typography, Progress } from 'antd';
 import CustomGantt from './CustomGantt';
@@ -101,6 +101,16 @@ const ProjectDetail: React.FC = () => {
   const [completionModalVisible, setCompletionModalVisible] = useState(false);
   const [completingTaskId, setCompletingTaskId] = useState<string | null>(null);
   const [completionDate, setCompletionDate] = useState<dayjs.Dayjs | null>(dayjs());
+
+  // WBS task ownership is intentionally derived from the project personnel
+  // plan, never from the global user directory.
+  const projectAssignmentUsers = useMemo(() => {
+    const byId = new Map<number, User>();
+    personnel.forEach(item => (item.assigned_users || []).forEach(person => {
+      if (person?.id) byId.set(person.id, person);
+    }));
+    return Array.from(byId.values()).filter(user => user.is_active !== false);
+  }, [personnel]);
 
   useEffect(() => {
     console.log("ProjectDetail loaded - Using CustomGantt");
@@ -466,11 +476,11 @@ const ProjectDetail: React.FC = () => {
     if (!selectedTask) return;
     try {
       await client.patch(`/tasks/${selectedTask.id}`, { assignee_id: selectedUserId });
-      message.success("Assigned successfully");
+      message.success("任务负责人已更新");
       setAssignModalVisible(false);
       fetchTasks();
     } catch (err) {
-      message.error("Assignment failed");
+      message.error("分配失败：负责人必须先在本项目人员分工中设置");
     }
   };
 
@@ -896,15 +906,17 @@ const ProjectDetail: React.FC = () => {
               dataIndex: 'assignee_name', 
               render: (t, record) => (
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span><UserOutlined /> {t || 'Unassigned'}</span>
+                  <span>
+                    <UserOutlined /> {t || `未分配（提醒：${record.reminder_user_name || project?.manager_name || '未设置'}）`}
+                  </span>
                   {(currentUserRole === UserRole.ADMIN || currentUserRole === UserRole.PROJECT_MANAGER) && (
                     <Button size="small" icon={<UserOutlined />} onClick={() => handleAssignTask(record)} />
                   )}
                 </div>
               )
             },
-            { title: '开始时间', dataIndex: 'start_time', render: (t) => t ? new Date(t).toLocaleDateString() : '-' },
-            { title: '结束时间', dataIndex: 'end_time', render: (t) => t ? new Date(t).toLocaleDateString() : '-' },
+            { title: '开始时间', dataIndex: 'start_time', render: (t) => t ? dayjs(t).format('YYYY-MM-DD HH:mm') : '-' },
+            { title: '结束时间', dataIndex: 'end_time', render: (t) => t ? dayjs(t).format('YYYY-MM-DD HH:mm') : '-' },
             { title: '状态', dataIndex: 'status', render: (t) => <Tag color={t === 'Completed' ? 'green' : 'blue'}>{t}</Tag> },
             { title: '前置任务', dataIndex: 'predecessor_ids', render: (t) => t || '-' },
             {
@@ -1619,21 +1631,30 @@ title="确认任务完成"
       </Modal>
 
       <Modal
-        title="分配任务"
+        title="分配任务负责人"
         open={assignModalVisible}
         onOk={submitAssignTask}
         onCancel={() => setAssignModalVisible(false)}
       >
-        <p>将任务 <b>{selectedTask?.name}</b> 分配给:</p>
+        <p>将任务 <b>{selectedTask?.name}</b> 分配给已在本项目人员分工中的成员：</p>
+        {projectAssignmentUsers.length === 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            message="请先完成项目人员分工"
+            description={`当前项目尚未分配可选人员。任务不指定负责人时，将提醒项目经理：${project?.manager_name || '未设置'}`}
+            style={{ marginBottom: 12 }}
+          />
+        )}
         <Select
           style={{ width: '100%' }}
-          placeholder="选择用户"
+          placeholder="选择已分配到本项目的成员"
           value={selectedUserId}
           onChange={setSelectedUserId}
         >
-          <Option value={null}>Unassigned</Option>
-          {users.map(u => (
-            <Option key={u.id} value={u.id}>{u.full_name} ({u.role})</Option>
+          <Option value={null}>不指定负责人（提醒项目经理）</Option>
+          {projectAssignmentUsers.map(u => (
+            <Option key={u.id} value={u.id}>{u.full_name}{u.department ? `（${u.department}）` : ''}</Option>
           ))}
         </Select>
       </Modal>
@@ -1650,12 +1671,38 @@ title="确认任务完成"
               </Form.Item>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                 <Form.Item name="start_time" label="开始时间">
-                    <DatePicker style={{ width: '100%' }} />
+                    <DatePicker showTime={{ format: 'HH:mm' }} format="YYYY-MM-DD HH:mm" style={{ width: '100%' }} />
                 </Form.Item>
                 <Form.Item name="end_time" label="结束时间">
-                    <DatePicker style={{ width: '100%' }} />
+                    <DatePicker showTime={{ format: 'HH:mm' }} format="YYYY-MM-DD HH:mm" style={{ width: '100%' }} />
                 </Form.Item>
               </div>
+              <Form.Item
+                name="assignee_id"
+                label="任务负责人"
+                extra="只可选择已加入本项目人员分工的成员；不指定时，日程提醒将发送给项目经理。"
+              >
+                <Select
+                  allowClear
+                  placeholder={projectAssignmentUsers.length ? '选择项目成员' : '请先在人员分工中加入成员'}
+                  disabled={projectAssignmentUsers.length === 0}
+                >
+                  {projectAssignmentUsers.map(user => (
+                    <Option key={user.id} value={user.id}>
+                      {user.full_name}{user.department ? `（${user.department}）` : ''}
+                    </Option>
+                  ))}
+                </Select>
+              </Form.Item>
+              {projectAssignmentUsers.length === 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message="暂无可指派成员"
+                  description={`请先在“人员分工”中设置项目成员；当前未分配的WBS任务将由项目经理${project?.manager_name ? `“${project.manager_name}”` : ''}接收提醒。`}
+                  style={{ marginBottom: 16 }}
+                />
+              )}
               <Form.Item name="predecessor_ids" label="前置任务">
                   <Select mode="multiple" placeholder="选择前置任务">
                       {tasks.filter(t => t.id !== selectedTask?.id).map(t => (

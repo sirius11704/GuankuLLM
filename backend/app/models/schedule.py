@@ -21,6 +21,9 @@ class Schedule(SQLModel, table=True):
 
     # 日程日期
     schedule_date: date = Field(index=True)
+    # Precise occurrence time. schedule_date is retained for calendar and
+    # backward compatibility with existing date-only records.
+    scheduled_at: Optional[datetime] = Field(default=None, index=True)
 
     # 类型: normal = 普通日程, project = 项目日程
     type: str = Field(default="normal", index=True)
@@ -40,7 +43,8 @@ class ScheduleCreate(SQLModel):
     name: str
     description: Optional[str] = None
     project_id: Optional[int] = None
-    schedule_date: date
+    schedule_date: Optional[date] = None
+    scheduled_at: Optional[datetime] = None
     type: str = "normal"
     source: str = "web"
 
@@ -52,6 +56,7 @@ class ScheduleRead(SQLModel):
     project_id: Optional[int] = None
     project_name: Optional[str] = None
     schedule_date: date
+    scheduled_at: Optional[datetime] = None
     type: str
     creator_id: Optional[int] = None
     creator_name: Optional[str] = None
@@ -65,4 +70,5 @@ class ScheduleUpdate(SQLModel):
     description: Optional[str] = None
     project_id: Optional[int] = None
     schedule_date: Optional[date] = None
+    scheduled_at: Optional[datetime] = None
     type: Optional[str] = None

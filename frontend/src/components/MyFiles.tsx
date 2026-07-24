@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Table, Button, Modal, Typography, Space, Tag, message, Empty, Tooltip, Upload, Alert, Card, Progress } from 'antd';
-import { DownloadOutlined, DeleteOutlined, EyeOutlined, FileTextOutlined, SwapOutlined, UploadOutlined, InboxOutlined } from '@ant-design/icons';
+import { Table, Button, Modal, Typography, Space, Tag, message, Empty, Tooltip } from 'antd';
+import { DownloadOutlined, DeleteOutlined, EyeOutlined, FileTextOutlined } from '@ant-design/icons';
 import client from '../api/client';
-import DownloadFormatModal from './DownloadFormatModal';
 
 const { Text } = Typography;
 
@@ -11,16 +10,11 @@ interface GeneratedFile {
   generated_format: string | null; generated_path: string | null;
 }
 
-interface FileTask {
-  id: number; user_id: number; user_name: string; original_message: string;
-  status: string; result_text?: string; created_at: string; expires_at: string;
-}
-
 const MOD_LABELS: Record<string, string> = {
   agent: '智能体', project: '项目管理', editor: '文档编辑',
   evaluation: '后评价', knowledge: '知识库', risk: '风险分析',
   chat: '智能对话', contract: '合同管理', training: '培训学习',
-  wecom: '企业微信',
+  wecom: '企业微信', executive_secretary: '执行秘书',
 };
 
 const MyFiles: React.FC = () => {
@@ -32,13 +26,6 @@ const MyFiles: React.FC = () => {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewBody, setPreviewBody] = useState('');
   const [previewTitle, setPreviewTitle] = useState('');
-  const [fmtOpen, setFmtOpen] = useState(false);
-  const [sel, setSel] = useState<GeneratedFile | null>(null);
-  const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploadLoading, setUploadLoading] = useState(false);
-  const [pendingTasks, setPendingTasks] = useState<FileTask[]>([]);
-  const [taskResults, setTaskResults] = useState<Record<number, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -49,11 +36,7 @@ const MyFiles: React.FC = () => {
     finally { setLoading(false); }
   }, [page]);
 
-  const loadTasks = async () => {
-    try { const r = await client.get('/file-tasks/pending'); setPendingTasks(r.data || []); } catch {}
-  };
-
-  useEffect(() => { load(); loadTasks(); }, [load]);
+  useEffect(() => { load(); }, [load]);
 
   const preview = async (f: GeneratedFile) => {
     try {
@@ -83,44 +66,6 @@ const MyFiles: React.FC = () => {
     });
   };
 
-  const handleUpload = async () => {
-    if (!uploadFile) return;
-    setUploadLoading(true);
-    try {
-      const fd = new FormData(); fd.append('file', uploadFile);
-      await client.post('/knowledge/upload', fd, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      message.success('已上传到知识库，Hermes 已分析完毕');
-      setUploadFile(null); setUploadOpen(false); load();
-    } catch { message.error('上传失败'); }
-    setUploadLoading(false);
-  };
-
-  const handleUploadForTask = async (taskId: number) => {
-    if (!uploadFile) return;
-    setUploadLoading(true);
-    try {
-      const fd = new FormData(); fd.append('file', uploadFile);
-      await client.post(`/file-tasks/${taskId}/upload`, fd, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      message.success('文件已上传，Hermes 正在分析...');
-      setUploadFile(null); setUploadOpen(false); loadTasks();
-      for (let i = 0; i < 15; i++) {
-        await new Promise(r => setTimeout(r, 3000));
-        try {
-          const r = await client.get(`/file-tasks/${taskId}`);
-          if (r.data?.status === 'done') { setTaskResults(p => ({ ...p, [taskId]: r.data.result_text || '完成' })); load(); loadTasks(); break; }
-        } catch { break; }
-      }
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err?.response?.data?.detail || '上传失败');
-    }
-    setUploadLoading(false);
-  };
-
   const cols = [
     { title: '标题', dataIndex: 'title', key: 'title',
       render: (t: string, r: GeneratedFile) => <a onClick={() => preview(r)} style={{ wordBreak: 'break-word' }}><Space><FileTextOutlined style={{ color: '#3b82f6', flexShrink: 0 }} /><Text strong>{t}</Text></Space></a> },
@@ -134,8 +79,7 @@ const MyFiles: React.FC = () => {
       render: (_: unknown, r: GeneratedFile) => (
         <Space size={0} wrap>
           <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => preview(r)}>预览</Button>
-          <Button type="link" size="small" icon={<SwapOutlined />} onClick={() => { setSel(r); setFmtOpen(true); }}>生成格式</Button>
-          <Tooltip title={r.generated_format ? '下载' : '请先生成格式'}>
+          <Tooltip title={r.generated_format ? '下载' : '该文件暂不可下载'}>
             <Button type="link" size="small" icon={<DownloadOutlined />} disabled={!r.generated_format} onClick={() => download(r)}>下载</Button>
           </Tooltip>
           <Button type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => del(r)}>删除</Button>
@@ -148,32 +92,8 @@ const MyFiles: React.FC = () => {
     <div>
       <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <Text strong style={{ fontSize: 16 }}>我的文件</Text>
-        <Space>
-          <Text type="secondary">共 {total} 条</Text>
-          <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>上传文件</Button>
-        </Space>
+        <Text type="secondary">共 {total} 条</Text>
       </div>
-
-      {pendingTasks.length > 0 && (
-        <Card size="small" title="等待上传的企微文件任务" style={{ marginBottom: 16, borderColor: '#f59e0b' }}>
-          {pendingTasks.map((t: FileTask) => {
-            const expired = new Date(t.expires_at) < new Date();
-            return (
-              <Alert key={t.id} type={expired ? 'error' : 'warning'}
-                message={<Space>{t.original_message}{expired && <Tag color="red">已超时</Tag>}</Space>}
-                description={taskResults[t.id]
-                  ? <div style={{ whiteSpace: 'pre-wrap', maxHeight: 200, overflow: 'auto', fontSize: 12, background: '#f0fdf4', padding: 8, borderRadius: 4 }}>
-                      <Text strong>分析结果：</Text>{taskResults[t.id]}</div>
-                  : <Text type="secondary">上传文件后 Hermes 会自动分析</Text>}
-                action={!expired && !taskResults[t.id]
-                  ? <Button size="small" type="primary" onClick={() => { setUploadFile(null); setUploadOpen(true); }}>上传 (任务 #{t.id})</Button>
-                  : undefined}
-                style={{ marginBottom: 8 }}
-              />
-            );
-          })}
-        </Card>
-      )}
 
       <Table columns={cols} dataSource={files} rowKey="id" loading={loading} scroll={{ x: 800 }}
         pagination={{ current: page, pageSize: ps, total, onChange: (p) => setPage(p), showTotal: (t) => `共 ${t} 条` }}
@@ -184,25 +104,6 @@ const MyFiles: React.FC = () => {
           {previewBody || <Text type="secondary">（无内容）</Text>}
         </div>
       </Modal>
-
-      <Modal title="上传文件" open={uploadOpen} onCancel={() => { setUploadOpen(false); setUploadFile(null); }}
-        onOk={handleUpload} confirmLoading={uploadLoading} okText="上传" cancelText="取消" width={520}>
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Text type="secondary">支持 PDF、Word、Excel、TXT 格式。上传后 Hermes 会自动分析和分类。</Text>
-          <Upload.Dragger multiple={false} maxCount={1}
-            beforeUpload={(file: File) => { setUploadFile(file); return false; }}
-            onRemove={() => setUploadFile(null)}>
-            <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-            <p className="ant-upload-text">点击或拖拽文件到此区域</p>
-          </Upload.Dragger>
-        </Space>
-      </Modal>
-
-      {sel && (
-        <DownloadFormatModal visible={fmtOpen} fileId={sel.id} fileTitle={sel.title}
-          onCancel={() => setFmtOpen(false)}
-          onGenerated={() => { setFmtOpen(false); load(); }} />
-      )}
     </div>
   );
 };

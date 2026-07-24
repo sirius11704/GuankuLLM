@@ -36,15 +36,25 @@ from .generated_file import (
     FormatSuggestRequest,
     GenerateFileRequest,
 )
+from .document_governance import (
+    DocumentNumber,
+    DocumentNumberAuthorization,
+    DocumentNumberFormatBinding,
+    FormatTemplateAuthorization,
+    OfficialDocumentIssue,
+    SecretaryDocumentSession,
+)
 from .wecom import WeComBinding, WeComBindingCode, WeComMessageLog
 from .hermes_memory import HermesConversation, HermesMemory
 from .hermes_persona import HermesPersona
 from .schedule import Schedule, ScheduleCreate, ScheduleRead, ScheduleUpdate
+from .daily_log import DailyLog, DailyLogCreate, DailyLogDraft, DailyLogRead, DailyLogUpdate
 from .personnel import Personnel, PersonnelCreate, PersonnelRead, PersonnelUpdate, PersonnelAchievement, AchievementCreate, AchievementRead
 from .skill import DistilledSkill, SkillCreate, SkillRead, SkillUpdate
 from .wecom_file_task import WeComFileTask, FileTaskRead
 from .collaboration import CollaborationTask
 from .feishu import FeishuBotConfig, FeishuUserBinding
+from .onboarding import FeishuOnboardingConfig, OnboardingRequest
 from .feishu_report import (
     FeishuReportSchedule,
     FeishuReportScheduleCreate,

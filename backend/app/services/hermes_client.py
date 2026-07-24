@@ -142,7 +142,12 @@ class HermesClient:
             ctx_str, timeout, len(prompt),
         )
 
-        task_id = get_tracker().start_task(prompt, timeout, caller)
+        task_id = get_tracker().start_task(prompt, timeout, caller, metadata={
+            "agent_key": ctx.get("agent_key", ""),
+            "channel": ctx.get("channel", ""),
+            "username": ctx.get("username", ""),
+            "system_user_id": ctx.get("system_user_id", ""),
+        })
 
         cmd = self._build_cmd(prompt, accept_hooks)
 
@@ -288,7 +293,12 @@ class HermesClient:
 
         cmd = self._build_cmd(prompt, accept_hooks)
 
-        task_id = get_tracker().start_task(prompt, extended_timeout, caller)
+        task_id = get_tracker().start_task(prompt, extended_timeout, caller, metadata={
+            "agent_key": ctx.get("agent_key"),
+            "channel": ctx.get("channel"),
+            "username": ctx.get("username"),
+            "system_user_id": ctx.get("system_user_id"),
+        })
 
         t0 = time.perf_counter()
         use_stdin = self._needs_stdin(prompt)
